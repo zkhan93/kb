@@ -18,6 +18,7 @@ import pytest
 from kb.events import (
     Capabilities,
     ChangeBatch,
+    Enumeration,
     EventType,
     SourceDeletion,
     SourceObservation,
@@ -131,7 +132,7 @@ class FakeDeltaConnector:
             observations=obs,
             deletions=dels,
             cursor={"delta": f"cursor-{self._seq}"},
-            is_full_snapshot=False,
+            enumeration=Enumeration.DELTA,
         )
 
     def get_object(self, object_id): return self._observe(object_id) if object_id in self.objects else None

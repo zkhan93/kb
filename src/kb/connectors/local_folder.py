@@ -19,7 +19,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from kb.events import Capabilities, ChangeBatch, SourceObservation, namespaced_hash
+from kb.events import (
+    Capabilities,
+    ChangeBatch,
+    Enumeration,
+    SourceObservation,
+    namespaced_hash,
+)
 
 _HASH_CHUNK = 1024 * 1024
 
@@ -107,7 +113,7 @@ class LocalFolderConnector:
             observations=observations,
             deletions=[],
             cursor={"scanned_at": datetime.now(tz=UTC).isoformat()},
-            is_full_snapshot=True,
+            enumeration=Enumeration.COMPLETE,
         )
 
     def get_object(self, object_id: str) -> SourceObservation | None:

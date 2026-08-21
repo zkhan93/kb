@@ -220,7 +220,7 @@ def test_an_empty_listing_never_wipes_the_corpus(env):
     FSCrawler swallows a listing failure and feeds the partial result straight
     into a deletion decision. We had the same bug.
     """
-    from kb.events import ChangeBatch
+    from kb.events import ChangeBatch, Enumeration
     from kb.identity import SuspiciousDeletionError
 
     for n in range(30):
@@ -229,7 +229,8 @@ def test_an_empty_listing_never_wipes_the_corpus(env):
 
     # A mount not ready, an auth blip, a provider returning 200 with no items.
     env.connector.list_changes = lambda cursor=None: ChangeBatch(
-        observations=[], deletions=[], cursor={"scanned": "x"}, is_full_snapshot=True
+        observations=[], deletions=[], cursor={"scanned": "x"},
+        enumeration=Enumeration.COMPLETE
     )
     with pytest.raises(SuspiciousDeletionError, match="no observations at all"):
         env.sync()

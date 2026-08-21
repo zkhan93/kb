@@ -8,12 +8,14 @@ which is the whole reason this connector declares stable identity.
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 httpx = pytest.importorskip("httpx")
 
 from kb.connectors.webdav import WebDavConnector, WebDavError  # noqa: E402
-from kb.events import EventType, addressing_key  # noqa: E402
+from kb.events import Enumeration, EventType, addressing_key  # noqa: E402
 from kb.registry.models import Document  # noqa: E402
 from kb.registry.store import Registry, create_database  # noqa: E402
 from kb.sync import SyncService  # noqa: E402
@@ -65,6 +67,27 @@ class FakeServer:
         self.files[new] = self.files.pop(old)
         self._ensure_parents(new)
 
+    def delete(self, path: str) -> None:
+        self.files.pop(path, None)
+
+    def dir_etag(self, d: str) -> str:
+        """Nextcloud-style propagation.
+
+        A collection's etag reflects every descendant, not just direct children:
+        "when a file changes, the etag of every parent folder up to the root
+        must also change". Deriving it from the descendant set reproduces that
+        faithfully — a constant etag would let the connector skip forever.
+        """
+        prefix = "/" if d == "/" else d.rstrip("/") + "/"
+        parts = [
+            f"{p}:{etag}"
+            for p, (_fid, etag, _body) in sorted(self.files.items())
+            if p.startswith(prefix)
+        ]
+        if not parts:
+            return "empty"
+        return hashlib.md5("|".join(parts).encode()).hexdigest()[:12]
+
     def _ensure_parents(self, path: str) -> None:
         parent = path.rsplit("/", 1)[0] or "/"
         while parent and parent != "/":
@@ -81,14 +104,20 @@ class FakeServer:
                 if rel not in self.dirs and rel not in self.files:
                     return httpx.Response(404)
                 depth = request.headers.get("Depth", "1")
-                entries = [{"href": rel if rel != "/" else "/", "is_dir": rel in self.dirs,
-                            "fileid": self.files.get(rel, ("dir-" + rel, "", b""))[0],
-                            "etag": self.files.get(rel, ("", "d1", b""))[1]}]
+                is_collection = rel in self.dirs
+                entries = [{
+                    "href": rel if rel != "/" else "/",
+                    "is_dir": is_collection,
+                    "fileid": self.files.get(rel, ("dir-" + rel, "", b""))[0],
+                    "etag": self.dir_etag(rel) if is_collection else self.files[rel][1],
+                }]
                 if depth == "1" and rel in self.dirs:
                     prefix = "/" if rel == "/" else rel + "/"
                     for d in sorted(self.dirs):
                         if d != rel and d.startswith(prefix) and "/" not in d[len(prefix):]:
-                            entries.append({"href": d, "is_dir": True, "fileid": "dir-" + d})
+                            entries.append({"href": d, "is_dir": True,
+                                            "fileid": "dir-" + d,
+                                            "etag": self.dir_etag(d)})
                     for f, (fid, etag, body) in sorted(self.files.items()):
                         if f.startswith(prefix) and "/" not in f[len(prefix):]:
                             entries.append({"href": f, "is_dir": False, "fileid": fid,
@@ -211,6 +240,13 @@ def wired(tmp_path):
     class Wired:
         server = srv
         session_factory = sf
+        source_id = "nc"
+
+        @property
+        def connector(self):
+            """A fresh connector. Cursor state lives in the registry, not here,
+            so this is exactly what the orchestrator does each pass."""
+            return srv.connector()
 
         def scan(self):
             c = srv.connector()
@@ -221,6 +257,13 @@ def wired(tmp_path):
             return Registry(sf())
 
     return Wired()
+
+
+def _cursor(wired) -> dict | None:
+    """The cursor the last sync persisted — what the next pass will be handed."""
+    with wired.session_factory() as session:
+        source = Registry(session).get_source(wired.source_id)
+        return (source.cursor or None) if source else None
 
 
 def test_rename_keeps_identity_because_fileid_holds(wired):
@@ -275,7 +318,9 @@ def test_unchanged_etag_avoids_reading_the_file(wired):
     assert after_first > 0, "the first scan must read the file to hash it"
 
     report = wired.scan()
-    assert report.counts == {EventType.UNCHANGED.value: 1}
+    # Better than UNCHANGED: the root marker matched, so the tree was never
+    # walked and no events were produced at all.
+    assert report.counts == {}
     assert wired.server.gets == after_first, "an unchanged ETag must cost zero downloads"
     assert report.processed == {}
 
@@ -438,3 +483,79 @@ def test_a_provider_native_hash_is_refused_not_stored(tmp_path):
 
     with pytest.raises(ValueError, match="non-canonical content hash"):
         svc.sync(conn, "bad")
+
+
+def test_an_unchanged_tree_costs_one_request_and_deletes_nothing(wired):
+    """The whole point of etag propagation — and its safety property.
+
+    An unchanged root marker means every descendant is unchanged, so we walk
+    nothing. Critically, walking nothing must not read as "everything is gone":
+    the batch reports PARTIAL with no scopes, so absence is evidence of nothing.
+    """
+    wired.server.put("/Finance/a.pdf", "1", "e1", b"aaa")
+    wired.server.put("/Finance/b.pdf", "2", "e2", b"bbb")
+    wired.server.put("/Legal/c.pdf", "3", "e3", b"ccc")
+    first = wired.scan()
+    assert first.counts == {EventType.CREATED.value: 3}
+
+    batch = wired.connector.list_changes(_cursor(wired))
+    assert batch.enumeration is Enumeration.PARTIAL
+    assert batch.scopes == [], "we enumerated nothing, so nothing is covered"
+    assert batch.observations == []
+
+    report = wired.scan()
+    assert report.counts == {}, "no events at all"
+
+    r = wired.registry()
+    assert len(r.active_documents(wired.source_id)) == 3, "nothing tombstoned"
+
+
+def test_only_the_changed_subtree_is_walked(wired):
+    """A change in one folder must not cost a walk of its siblings."""
+    wired.server.put("/Finance/a.pdf", "1", "e1", b"aaa")
+    wired.server.put("/Legal/c.pdf", "3", "e3", b"ccc")
+    wired.scan()
+
+    # Touch one file. Its folder's etag propagates; the sibling's does not.
+    wired.server.put("/Finance/a.pdf", "1", "e1-v2", b"aaa-changed")
+
+    batch = wired.connector.list_changes(_cursor(wired))
+    assert batch.enumeration is Enumeration.PARTIAL
+    walked = {p.rstrip("/") for p in batch.scopes}
+    assert "/Finance" in walked
+    assert "/Legal" not in walked, "an unchanged sibling must be skipped"
+
+    observed = {o.path for o in batch.observations if not o.is_dir}
+    assert observed == {"/Finance/a.pdf"}
+
+    # And the skipped document survives, because /Legal was never covered.
+    report = wired.scan()
+    assert report.counts == {EventType.CONTENT_CHANGED.value: 1}
+    r = wired.registry()
+    assert len(r.active_documents(wired.source_id)) == 2
+
+
+def test_a_deletion_inside_a_walked_subtree_is_still_detected(wired):
+    """Skipping must not cost correctness where we did look."""
+    wired.server.put("/Finance/a.pdf", "1", "e1", b"aaa")
+    wired.server.put("/Finance/b.pdf", "2", "e2", b"bbb")
+    wired.server.put("/Legal/c.pdf", "3", "e3", b"ccc")
+    wired.scan()
+
+    wired.server.delete("/Finance/b.pdf")
+    report = wired.scan()
+
+    # /Finance was walked, so its surviving sibling is observed and reported
+    # UNCHANGED, and the missing one is deleted. /Legal was skipped entirely,
+    # so its document produces no event at all — the two are distinguishable,
+    # which is exactly what the enumeration model buys.
+    assert report.counts == {
+        EventType.DELETED.value: 1,
+        EventType.UNCHANGED.value: 1,
+    }
+    deleted = report.of_type(EventType.DELETED)
+    assert [e.previous_path for e in deleted] == ["/Finance/b.pdf"]
+    assert [e.path for e in report.of_type(EventType.UNCHANGED)] == ["/Finance/a.pdf"]
+
+    r = wired.registry()
+    assert len(r.active_documents(wired.source_id)) == 2

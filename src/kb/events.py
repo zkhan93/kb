@@ -86,6 +86,20 @@ class Capabilities:
     change_feed: bool = False
     hash_without_download: bool = False
     permissions: bool = False
+    propagating_collection_marker: bool = False
+    """A collection's etag/marker changes when ANY descendant changes, so an
+    unchanged marker proves the whole subtree is unchanged and can be skipped.
+
+    True for Nextcloud/ownCloud/oCIS, whose own desktop clients rely on it:
+    "when a file changes, the etag of every parent folder up to the root must
+    also change, giving the client a trail to follow down to the changed file."
+
+    Deliberately NOT implied by having collection etags at all. A local
+    directory's mtime changes only for *direct* children, so it does not
+    propagate and must never be used this way. Nor does it hold for
+    external-storage mounts even on Nextcloud, where out-of-band writes never
+    touch an etag — which is why a skipped scan yields PARTIAL, not COMPLETE.
+    """
     addressable_by_id: bool = False
     """Whether get_content / get_metadata accept the provider's object id.
 
@@ -170,6 +184,34 @@ class SourceDeletion:
     path: str | None = None
 
 
+class Enumeration(str, Enum):
+    """How complete this batch's listing is — and therefore what absence means.
+
+    This is the single most dangerous thing a connector communicates. Deriving
+    deletions from absence is only sound when the listing was actually complete,
+    and every scan-based sync engine that skipped this distinction has had the
+    outage: Onyx #1161 deleted 976 documents when a network connection dropped,
+    and FSCrawler swallows a listing failure and feeds the partial result
+    straight into a deletion decision.
+
+    Making it an explicit enum rather than a boolean is what lets a connector
+    optimise (skip unchanged subtrees) without silently making deletion
+    detection unsafe. ManifoldCF reached the same conclusion in 2010 with its
+    MODEL_ALL / MODEL_PARTIAL connector models.
+    """
+
+    COMPLETE = "complete"
+    """Everything in the source was listed. Absence proves deletion."""
+
+    PARTIAL = "partial"
+    """Only some subtrees were walked — the rest were provably unchanged, or
+    unreachable. Absence proves deletion ONLY within `ChangeBatch.scopes`."""
+
+    DELTA = "delta"
+    """An incremental feed. Absence proves nothing; deletions arrive as
+    explicit `SourceDeletion` entries."""
+
+
 @dataclass
 class ChangeBatch:
     """One unit of work from a connector."""
@@ -179,10 +221,34 @@ class ChangeBatch:
     cursor: dict[str, Any] | None = None
     """Structured continuation state, interpreted only by the connector that
     produced it. See Source.cursor for why this is not a single string."""
-    is_full_snapshot: bool = False
-    """When true, absence from `observations` means deleted. Scan-based
-    connectors set this; delta-based connectors do not."""
+    enumeration: Enumeration = Enumeration.DELTA
+    """What absence in this batch means. See `Enumeration`."""
+    scopes: list[str] = field(default_factory=list)
+    """PARTIAL only: the collections whose contents were fully listed.
+
+    Not prefixes. Listing `/a` tells you nothing about `/a/b/` if `/a/b` was
+    skipped, so coverage is tested against a document's *immediate parent*, not
+    against any ancestor. Getting this wrong turns a skipped subtree into a mass
+    deletion — the precise failure the enumeration model exists to prevent."""
     has_more: bool = False
+
+    @property
+    def is_full_snapshot(self) -> bool:
+        return self.enumeration is Enumeration.COMPLETE
+
+    def covers(self, path: str) -> bool:
+        """Whether absence of `path` from this batch is evidence of deletion.
+
+        True only if the document's containing collection was actually listed.
+        """
+        if self.enumeration is Enumeration.COMPLETE:
+            return True
+        if self.enumeration is Enumeration.DELTA:
+            return False
+        idx = path.rstrip("/").rfind("/")
+        parent = path[:idx] if idx > 0 else "/"
+        return any(parent.rstrip("/") == s.rstrip("/") or (parent == "/" and s.rstrip("/") == "")
+                   for s in self.scopes)
 
 
 # ---------------------------------------------------------------------------

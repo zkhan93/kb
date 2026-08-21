@@ -31,7 +31,7 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
 from kb.credentials import CredentialRef
-from kb.events import Capabilities, ChangeBatch, SourceObservation
+from kb.events import Capabilities, ChangeBatch, Enumeration, SourceObservation
 
 DAV = "DAV:"
 OC = "http://owncloud.org/ns"
@@ -52,6 +52,25 @@ NS = {"d": DAV, "oc": OC}
 #: across one. Hash pairing in the identity engine covers that boundary, which
 #: is why it runs for every provider rather than only for tier 3.
 ID_BEARING_FLAVORS = frozenset({"nextcloud", "owncloud", "opencloud"})
+
+#: Flavors whose collection etag changes when any descendant changes.
+#:
+#: Nextcloud's admin manual describes the mechanism its own desktop client
+#: depends on: "when a file changes, the etag of every parent folder up to the
+#: root must also change, giving the client a trail to follow down to the
+#: changed file." That trail is what lets us skip provably-unchanged subtrees
+#: and reduce a full walk to a changed-subtree walk.
+#:
+#: The same manual states the limit, and it is why a skipped walk reports
+#: PARTIAL rather than COMPLETE: for content on an external-storage mount,
+#: "no etag is updated" when a change is made outside Nextcloud. An unchanged
+#: marker there proves nothing, so absence must never imply deletion.
+PROPAGATING_FLAVORS = frozenset({"nextcloud", "owncloud", "opencloud"})
+
+#: Where the folder-etag memo lives inside the opaque cursor. Reusing the
+#: cursor rather than inventing a state store keeps the connector contract at
+#: six methods: the platform already persists this dict and hands it back.
+COLLECTION_ETAGS = "collection_etags"
 
 #: Nextcloud/ownCloud serve files under /remote.php/dav/files/<user>/…;
 #: OpenCloud and oCIS use a spaces endpoint, /dav/spaces/<spaceid>/…. The
@@ -180,6 +199,10 @@ class WebDavConnector:
             # move. A generic server gives us nothing, so identity falls back
             # to content-hash pairing.
             stable_object_id=self.flavor in ID_BEARING_FLAVORS,
+            # Only claimed for servers whose own clients rely on it. A generic
+            # WebDAV server need not return a collection etag at all, and RFC
+            # 4918 does not require one to reflect descendants.
+            propagating_collection_marker=self.flavor in PROPAGATING_FLAVORS,
             change_feed=False,
             hash_without_download=False,
             permissions=False,
@@ -263,8 +286,40 @@ class WebDavConnector:
     # -- connector interface ----------------------------------------------
 
     def list_changes(self, cursor: dict[str, Any] | None = None) -> ChangeBatch:
-        """Full snapshot. PROPFIND offers no incremental mechanism."""
+        """Walk the tree, skipping subtrees the server says are unchanged.
+
+        PROPFIND has no change feed, so there is no cursor in the usual sense.
+        What Nextcloud-family servers do offer is a propagating collection etag,
+        and following that trail turns a full walk into a changed-subtree walk.
+        Where nothing can be skipped this degrades cleanly to a full snapshot.
+        """
+        state = dict(cursor or {})
+        previous: dict[str, str] = state.get(COLLECTION_ETAGS) or {}
+        propagates = self.capabilities.propagating_collection_marker
+
+        # One request for an unchanged tree: if the root marker still matches,
+        # every descendant is unchanged and there is nothing to enumerate.
+        if propagates and previous.get(self.root_path):
+            root = self._propfind(self.root_path, depth="0")
+            root_etag = root[0]["etag"] if root else None
+            if root_etag and root_etag == previous[self.root_path]:
+                return ChangeBatch(
+                    observations=[],
+                    deletions=[],
+                    cursor=state,
+                    # We looked at exactly one collection marker and learned
+                    # that nothing changed. We enumerated nothing, so absence
+                    # is evidence of nothing.
+                    enumeration=Enumeration.PARTIAL,
+                    scopes=[],
+                )
+
         observations: list[SourceObservation] = []
+        # Carry the previous memo forward, so a subtree we skip this pass keeps
+        # its recorded etag and can be skipped again next pass.
+        etags: dict[str, str] = dict(previous)
+        walked: list[str] = []
+        skipped = 0
         queue = [self.root_path]
         seen: set[str] = set()
         wants_ids = self.capabilities.stable_object_id
@@ -275,14 +330,28 @@ class WebDavConnector:
             if current in seen:
                 continue
             seen.add(current)
+            walked.append(current)
 
             for entry in self._propfind(current):
                 path = entry["path"]
                 if path.rstrip("/") == current.rstrip("/"):
-                    continue                      # the collection describing itself
+                    # The collection describing itself: record its own marker.
+                    if entry["etag"]:
+                        etags[current] = entry["etag"]
+                    continue
 
                 if entry["is_dir"]:
-                    queue.append(path)
+                    if entry["etag"]:
+                        etags[path] = entry["etag"]
+                    unchanged = (
+                        propagates
+                        and entry["etag"]
+                        and previous.get(path) == entry["etag"]
+                    )
+                    if unchanged:
+                        skipped += 1
+                    else:
+                        queue.append(path)
 
                 if wants_ids and entry["fileid"] is None:
                     missing_ids += 1
@@ -310,11 +379,22 @@ class WebDavConnector:
                 'Set flavor="generic" so identity falls back to content hashing.'
             )
 
+        # Nothing skipped means we really did see everything.
+        enumeration = (
+            Enumeration.COMPLETE if skipped == 0 else Enumeration.PARTIAL
+        )
         return ChangeBatch(
             observations=observations,
             deletions=[],
-            cursor={"scanned_paths": len(seen)},
-            is_full_snapshot=True,
+            cursor={
+                COLLECTION_ETAGS: etags,
+                "walked": len(walked),
+                "skipped": skipped,
+            },
+            enumeration=enumeration,
+            # Only meaningful for PARTIAL, and only the collections whose
+            # contents we actually listed.
+            scopes=walked if enumeration is Enumeration.PARTIAL else [],
         )
 
     def get_object(self, object_id: str) -> SourceObservation | None:

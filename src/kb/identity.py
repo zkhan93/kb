@@ -31,6 +31,7 @@ from typing import Callable
 from kb.events import (
     Capabilities,
     ChangeBatch,
+    Enumeration,
     DocumentEvent,
     EventType,
     SourceDeletion,
@@ -214,14 +215,18 @@ class IdentityEngine:
     def _absent_documents(
         self, batch: ChangeBatch, matched: dict[str, tuple[Document, SourceObservation]]
     ) -> list[Document]:
-        if batch.is_full_snapshot:
-            # Absence from a full listing is evidence of deletion. Documents
-            # whose path merely changed also land here; phase 3 rescues them.
-            return [
+        if batch.enumeration is not Enumeration.DELTA:
+            # Absence is evidence of deletion, but ONLY where the batch actually
+            # looked. A connector that skipped provably-unchanged subtrees
+            # reports PARTIAL with the scopes it did walk; documents outside
+            # those scopes are unobserved, not gone. Conflating the two is how
+            # an optimisation turns into data loss.
+            candidates = [
                 d
                 for d in self.r.active_documents(self.source_id)
                 if d.document_id not in matched
             ]
+            return [d for d in candidates if d.path is None or batch.covers(d.path)]
 
         absent: dict[str, Document] = {}
         for deletion in batch.deletions:

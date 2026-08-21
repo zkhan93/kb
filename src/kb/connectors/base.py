@@ -30,8 +30,10 @@ class SourceConnector(Protocol):
 
         Providers with a change feed return only deltas and a new cursor.
         Providers without one return a full snapshot with
-        `is_full_snapshot=True`, and the identity engine derives deletions by
-        set difference.
+        `enumeration=Enumeration.COMPLETE`, and the identity engine derives
+        deletions by set difference. A connector that skips provably-unchanged
+        subtrees must report `Enumeration.PARTIAL` and list the prefixes it did
+        walk in `scopes`, or the skipped documents are read as deleted.
         """
         ...
 
