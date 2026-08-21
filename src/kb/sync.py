@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session, sessionmaker
 
 from kb.connectors.base import SourceConnector
-from kb.connectors.local_folder import sha256_file  # noqa: F401  (re-export convenience)
 from kb.events import REPROCESSING_EVENTS, DocumentEvent, SourceObservation
 from kb.identity import IdentityEngine
 from kb.processing import ProcessingResult, ProcessingService

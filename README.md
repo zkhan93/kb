@@ -4,9 +4,13 @@ Connect to any storage provider, maintain a durable source-independent identity
 for every document, and enrich them with local AI — without ever touching the
 originals.
 
-See [VISION.md](VISION.md) for the full design rationale. **The core product is
-not RAG**; it is a durable file-intelligence indexer. Vector search, PageIndex,
-and chat are add-ons that plug into it.
+- [VISION.md](VISION.md) — what we are building and why. **The core product is
+  not RAG**; it is a durable file-intelligence indexer. Vector search,
+  PageIndex, and chat are add-ons that plug into it.
+- [docs/architecture.md](docs/architecture.md) — how the pieces fit, what each
+  component is deliberately not allowed to know, and the contracts between them.
+- [docs/research/](docs/research/) — verified provider API findings (Dropbox,
+  SharePoint/Graph) that shaped the design.
 
 ## Status — M1 core, working
 
@@ -25,6 +29,8 @@ Verified at both capability extremes (14 tests, `pytest`):
 | delete | tombstone; history and intelligence retained |
 | restore | same `document_id` reactivated, history intact |
 | duplicate | processing reused (including across providers) |
+| folder rename | entire subtree rebased; providers emit no descendant entries |
+| folder delete | cascade to every descendant, each tombstoned |
 
 ## Layout
 
@@ -37,11 +43,18 @@ src/kb/
   identity.py            the identity engine — raw observations -> canonical events
   registry/
     models.py            documents / locations / versions / content_objects / artifacts
+                         / folders / connector state / event log
     store.py             registry data access
   processing.py          processor plugin DAG, cached by content hash
-  sync.py                orchestrator
+  sync.py                orchestrator — the only place the layers meet
   cli.py
 ```
+
+Components may import only from the layers below them; the rule is enforced by
+[tests/test_layering.py](tests/test_layering.py) rather than by convention. Most
+importantly, **connectors cannot see the registry** — a connector that could
+would start resolving identity, and every new provider would cost a project
+instead of a weekend.
 
 ## Try it
 
