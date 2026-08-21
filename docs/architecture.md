@@ -109,14 +109,14 @@ only from those listed:
 |---|---|---|
 | `events` | *nothing* | everything |
 | `credentials` | *nothing* | the registry, documents |
-| `connectors/` | `events` | **the registry** |
+| `connectors/` | `events`, `credentials` | **the registry** |
 | `registry/` | `events` | identity, processing, connectors |
 | `identity` | `events`, `registry` | **connectors**, processing |
 | `processing` | `events`, `registry` | connectors, identity |
 | `retrieval/` | `events`, `registry` | connectors, identity |
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
 | `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials` | identity, connectors |
-| `cli` | as `api`, plus `connectors`, `api` | identity |
+| `cli` | as `api`, plus `connectors` | identity |
 
 Enforced by [`tests/test_layering.py`](../tests/test_layering.py), which fails
 the build on violation. Two rules there deserve their reasoning stated:

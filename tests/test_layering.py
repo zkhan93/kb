@@ -39,7 +39,8 @@ ALLOWED: dict[str, set[str]] = {
     # Surfaces. Drive the orchestrator; never reach past it into identity.
     "api": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
     "mcp": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
-    "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors", "api"},
+    "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors",
+            "api", "credentials"},
 }
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"

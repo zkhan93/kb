@@ -65,15 +65,32 @@ uv venv && uv pip install -e ".[dev]"
 .venv/bin/python -m pytest -q
 ```
 
-Drive a real directory tree:
+Configure a source, then scan it:
 
 ```bash
-.venv/bin/python -m kb.cli sync ~/Documents --source-id docs
-.venv/bin/python -m kb.cli ls
-.venv/bin/python -m kb.cli show <document-id-prefix>
+kb source keys webdav
+export KB_NEXTCLOUD_APP_PASSWORD='...'
+kb source add nextcloud --kind webdav \
+  --set base_url=https://cloud.example.com/remote.php/dav/files/alice \
+  --set username=alice \
+  --set password_ref=env:KB_NEXTCLOUD_APP_PASSWORD
+kb scan nextcloud
+kb ls
+kb show <document-id-prefix>
 ```
 
-Rename, move, or edit files and sync again — identity survives.
+Or a local tree:
+
+```bash
+kb source add docs --kind local_folder --set root=~/Documents
+kb scan docs
+```
+
+Rename, move, or edit files and scan again — identity survives.
+
+Secrets are never stored. `kb source add` **refuses** a literal password and
+tells you to pass a reference (`env:` or `file:`) instead, so the value stays
+out of the database and out of every backup of it.
 
 ## Inspect it
 
@@ -95,6 +112,15 @@ and flags any secret stored inline as a misconfiguration.
 Set `KB_API_TOKEN` to require a bearer token. Binding to anything other than
 localhost without it is refused — the inspector serves summaries and extracted
 text, which are as sensitive as the documents themselves.
+
+## Providers
+
+| Connector | Identity | Sync | Notes |
+|---|---|---|---|
+| `local_folder` | content hash | full scan | the capability floor, kept for tests |
+| `webdav` | `oc:fileid` on Nextcloud/ownCloud, else content hash | full scan | ETag avoids re-reading unchanged files |
+| `dropbox` | planned | delta + webhooks | research in `docs/research/dropbox.md` |
+| `sharepoint` | planned | Graph delta | research in `docs/research/sharepoint.md` |
 
 ## Adding a provider
 
@@ -125,7 +151,7 @@ pairing when they do not.
 
 - Vector store and PageIndex plugins (they appear in the pipeline view on
   registration)
-- Dropbox connector (tier 1; the primary corpus)
+- Dropbox connector (delta feed + webhooks; the primary corpus)
 - SharePoint / Graph connector
 - Real extraction (Docling, Tika, OCR) and LLM enrichment behind the existing
   processor interface
