@@ -22,7 +22,9 @@ ALLOWED: dict[str, set[str]] = {
     "credentials": set(),
     # Layer 1. Knows the outside world and the vocabulary — nothing else.
     # Critically: no knowledge of the registry, so a new provider stays cheap.
-    "connectors": {"events"},
+    # Connectors resolve their own credential references at point of use —
+    # that is precisely their job. They still cannot see the registry.
+    "connectors": {"events", "credentials"},
     # The spine. Persistence only; no policy.
     "registry": {"events"},
     # The membrane. Needs registry history to resolve identity.

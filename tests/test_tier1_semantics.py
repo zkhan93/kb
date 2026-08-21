@@ -39,6 +39,7 @@ class FakeDeltaConnector:
             change_feed=True,
             hash_without_download=True,
             permissions=True,
+            addressable_by_id=True,
         )
 
     # -- test-side helpers ------------------------------------------------

@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session, sessionmaker
 
 from kb.connectors.base import SourceConnector
-from kb.events import REPROCESSING_EVENTS, DocumentEvent, SourceObservation
+from kb.events import (
+    REPROCESSING_EVENTS,
+    DocumentEvent,
+    SourceObservation,
+    addressing_key,
+)
 from kb.identity import IdentityEngine
 from kb.processing import ProcessingResult, ProcessingService
 from kb.registry.models import Document
@@ -69,12 +74,13 @@ class SyncService:
 
             batch = connector.list_changes(source.cursor or None)
 
-            def hasher(obs: SourceObservation) -> str:
-                return hashlib.sha256(connector.get_content(obs.address)).hexdigest()
+            caps = connector.capabilities
 
-            engine = IdentityEngine(
-                registry, source_id, connector.capabilities, hasher=hasher
-            )
+            def hasher(obs: SourceObservation) -> str:
+                key = addressing_key(caps, obs.source_object_id, obs.path)
+                return hashlib.sha256(connector.get_content(key)).hexdigest()
+
+            engine = IdentityEngine(registry, source_id, caps, hasher=hasher)
             events = engine.apply(batch)
             registry.save_cursor(source_id, batch.cursor)
 
@@ -90,7 +96,7 @@ class SyncService:
                     doc = s.get(Document, ev.document_id)
                     if doc is None:
                         continue
-                    address = doc.source_object_id or doc.path
+                    address = addressing_key(caps, doc.source_object_id, doc.path)
                     if address is None:
                         continue
                     result = service.process(

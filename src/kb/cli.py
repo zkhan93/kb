@@ -8,30 +8,155 @@ from pathlib import Path
 
 import os
 
+from kb import connectors
 from kb.connectors.local_folder import LocalFolderConnector
-from kb.registry.models import Document, DocumentStatus
+from kb.credentials import credential_statuses, inline_secret_keys, redact
+from kb.registry.models import Document, DocumentStatus, Source
 from kb.registry.store import Registry, create_database
 from kb.sync import SyncService
 
 DEFAULT_DB = "sqlite:///kb.db"
 
 
-def _connector(kind: str, location: str):
-    if kind == "local":
-        return LocalFolderConnector(location)
-    raise SystemExit(f"unknown connector kind {kind!r} (available: local)")
+def _parse_set(pairs: list[str]) -> dict[str, object]:
+    """Turn --set key=value into config, coercing the obvious literals."""
+    out: dict[str, object] = {}
+    for raw in pairs or []:
+        if "=" not in raw:
+            raise SystemExit(f"--set expects key=value, got {raw!r}")
+        key, _, value = raw.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if value.lower() in ("true", "false"):
+            out[key] = value.lower() == "true"
+        elif value.isdigit():
+            out[key] = int(value)
+        else:
+            out[key] = value
+    return out
 
 
-def cmd_sync(args) -> int:
+def cmd_source_add(args) -> int:
+    config = _parse_set(args.set)
+    unknown = set(config) - set(connectors.SCHEMA.get(args.kind, {}))
+    if unknown:
+        print(f"warning: unrecognised keys for {args.kind}: {', '.join(sorted(unknown))}",
+              file=sys.stderr)
+
+    inline = inline_secret_keys(config)
+    if inline:
+        print(
+            f"refusing to store a secret inline: {', '.join(inline)}\n"
+            "Use a reference instead, so the value stays out of the database and "
+            "every backup of it:\n"
+            f"  export KB_SECRET=...   then   --set {inline[0]}_ref=env:KB_SECRET",
+            file=sys.stderr,
+        )
+        return 2
+
+    # Build the connector now: a source that cannot be constructed is a
+    # configuration error, and finding out at scan time is worse.
+    try:
+        connector = connectors.build(args.kind, config)
+    except Exception as exc:
+        print(f"cannot build a {args.kind} connector: {exc}", file=sys.stderr)
+        return 2
+
     _, sf = create_database(args.db)
-    connector = _connector(args.kind, args.location)
+    with sf() as s:
+        Registry(s).register_source(
+            source_id=args.source_id,
+            kind=args.kind,
+            name=args.name or args.source_id,
+            capabilities=connector.capabilities,
+            config=config,
+        )
+        s.commit()
+
+    caps = connector.capabilities
+    print(f"added {args.source_id} ({args.kind})")
+    print(f"  identity : {'provider file ids' if caps.stable_object_id else 'content hashes'}")
+    print(f"  sync     : {'delta' if caps.change_feed else 'full scan every pass'}")
+    for cred in credential_statuses(config):
+        mark = "ok" if cred.present else "NOT SET"
+        print(f"  secret   : {cred.ref} [{mark}]")
+    print(f"\nnow run:  kb scan {args.source_id}")
+    return 0
+
+
+def cmd_source_list(args) -> int:
+    _, sf = create_database(args.db)
+    with sf() as s:
+        rows = s.query(Source).order_by(Source.id).all()
+        if not rows:
+            print("no sources configured. Add one with: kb source add <id> --kind <kind>")
+            return 0
+        for src in rows:
+            caps = src.capabilities or {}
+            synced = src.last_synced_at.strftime("%Y-%m-%d %H:%M") if src.last_synced_at else "never"
+            print(f"{src.id}  [{src.kind}]  last sync {synced}")
+            for cred in credential_statuses(src.config or {}):
+                print(f"    {cred.ref}  {'ok' if cred.present else 'NOT SET'}")
+            shown = {k: v for k, v in redact(src.config or {}).items()}
+            for k, v in shown.items():
+                print(f"    {k} = {v}")
+    return 0
+
+
+def cmd_source_remove(args) -> int:
+    _, sf = create_database(args.db)
+    with sf() as s:
+        src = s.get(Source, args.source_id)
+        if src is None:
+            print(f"no source {args.source_id!r}", file=sys.stderr)
+            return 1
+        # Documents are deliberately left in place: they are the record of what
+        # was there, and a source removed by mistake should not destroy history.
+        s.delete(src)
+        s.commit()
+    print(f"removed source {args.source_id}. Its documents remain in the register.")
+    return 0
+
+
+def cmd_scan(args) -> int:
+    """Run one sync pass against a configured source."""
+    _, sf = create_database(args.db)
+    with sf() as s:
+        src = s.get(Source, args.source_id)
+        if src is None:
+            print(
+                f"no source {args.source_id!r}. Configure it first:\n"
+                f"  kb source add {args.source_id} --kind webdav --set base_url=...",
+                file=sys.stderr,
+            )
+            return 1
+        kind, config = src.kind, dict(src.config or {})
+
+    try:
+        connector = connectors.build(kind, config)
+    except Exception as exc:
+        print(f"cannot build the {kind} connector: {exc}", file=sys.stderr)
+        return 2
+
     svc = SyncService(sf)
-    svc.register(connector, args.source_id, args.source_id)
-    report = svc.sync(connector, args.source_id)
+    try:
+        report = svc.sync(connector, args.source_id)
+    except Exception as exc:
+        print(f"scan failed: {exc}", file=sys.stderr)
+        return 3
+    finally:
+        closer = getattr(connector, "close", None)
+        if callable(closer):
+            closer()
+
     print(report)
     for ev in report.events:
         if ev.type.value != "DocumentUnchanged" or args.verbose:
             print(f"  {ev}")
+    reused = sum(len(r.reused) for r in report.processed.values())
+    computed = sum(len(r.computed) for r in report.processed.values())
+    if computed or reused:
+        print(f"  processors: {computed} ran, {reused} reused from cache")
     return 0
 
 
@@ -120,8 +245,6 @@ def cmd_demo(args) -> int:
     providers whose connectors do not exist yet, so the configuration view has
     credentials to report on.
     """
-    from kb.events import Capabilities
-
     root = Path(args.location).resolve()
     (root / "Finance").mkdir(parents=True, exist_ok=True)
     (root / "Inbox").mkdir(parents=True, exist_ok=True)
@@ -161,49 +284,9 @@ def cmd_demo(args) -> int:
     (root / "Inbox/scratch.txt").unlink()
     svc.sync(connector, "local-docs")
 
-    # Sources whose connectors are not written yet. Registered so the
-    # configuration inspector has something to say about credentials.
-    with sf() as s:
-        r = Registry(s)
-        r.register_source(
-            "sharepoint-investors", "sharepoint", "SharePoint — investor relations",
-            Capabilities(stable_object_id=True, change_feed=True,
-                         hash_without_download=True, permissions=True),
-            config={
-                "tenant_id": "peerislands.onmicrosoft.com",
-                "client_id": "8f3c17aa-4d21-4c9e-9d2e-1b7f0a5c6e44",
-                "auth": "client_credentials",
-                "permission_scope": "Sites.Selected",
-                "sites": ["peerislands.sharepoint.com,9a1f,3c7d"],
-                "client_secret_ref": "env:KB_SHAREPOINT_CLIENT_SECRET",
-            },
-        )
-        r.register_source(
-            "dropbox-investors", "dropbox", "Dropbox — investor documents",
-            Capabilities(stable_object_id=True, change_feed=True,
-                         hash_without_download=True, permissions=True),
-            config={
-                "app_key": "s7q2mfk91xz0abc",
-                "account": "team",
-                "path_root": "namespace_id:7",
-                "scopes": "files.metadata.read files.content.read sharing.read",
-                "refresh_token_ref": "env:KB_DROPBOX_REFRESH_TOKEN",
-            },
-        )
-        r.register_source(
-            "nextcloud-home", "webdav", "Nextcloud — home",
-            Capabilities(stable_object_id=True, change_feed=False,
-                         hash_without_download=False, permissions=False),
-            config={
-                "base_url": "https://cloud.example.internal/remote.php/dav",
-                "username": "zeeshan",
-                "app_password_ref": "env:KB_NEXTCLOUD_APP_PASSWORD",
-            },
-        )
-        s.commit()
-
     print(f"demo database ready at {args.db}")
     print(f"source tree at {root}")
+    print("every document above is a real file that was really scanned")
     print("now run:  kb serve")
     return 0
 
@@ -213,12 +296,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", default=DEFAULT_DB)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("sync", help="run one sync pass against a source")
-    p.add_argument("location", help="path (local connector)")
-    p.add_argument("--kind", default="local")
-    p.add_argument("--source-id", default="local")
+    src = sub.add_parser("source", help="configure sources").add_subparsers(
+        dest="source_cmd", required=True
+    )
+
+    p = src.add_parser("add", help="configure a source (or update it)")
+    p.add_argument("source_id")
+    p.add_argument("--kind", required=True, choices=connectors.kinds())
+    p.add_argument("--name", default=None)
+    p.add_argument(
+        "--set", action="append", metavar="KEY=VALUE", default=[],
+        help="config value; repeat as needed. Secrets must use a reference, "
+             "e.g. --set password_ref=env:KB_NEXTCLOUD_APP_PASSWORD",
+    )
+    p.set_defaults(fn=cmd_source_add)
+
+    p = src.add_parser("list", help="show configured sources")
+    p.set_defaults(fn=cmd_source_list)
+
+    p = src.add_parser("remove", help="forget a source, keeping its documents")
+    p.add_argument("source_id")
+    p.set_defaults(fn=cmd_source_remove)
+
+    p = src.add_parser("keys", help="show the config keys a kind accepts")
+    p.add_argument("kind", choices=connectors.kinds())
+    p.set_defaults(fn=lambda a: (
+        [print(f"{k:14} {v}") for k, v in connectors.SCHEMA[a.kind].items()], 0
+    )[1])
+
+    p = sub.add_parser("scan", help="run one sync pass against a configured source")
+    p.add_argument("source_id")
     p.add_argument("-v", "--verbose", action="store_true")
-    p.set_defaults(fn=cmd_sync)
+    p.set_defaults(fn=cmd_scan)
 
     p = sub.add_parser("ls", help="list documents")
     p.add_argument("-a", "--all", action="store_true", help="include tombstones")

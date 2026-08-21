@@ -47,6 +47,17 @@ class Capabilities:
     change_feed: bool = False
     hash_without_download: bool = False
     permissions: bool = False
+    addressable_by_id: bool = False
+    """Whether get_content / get_metadata accept the provider's object id.
+
+    Deliberately separate from `stable_object_id`, because the two come apart:
+    WebDAV exposes a durable `oc:fileid` that identity resolution can rely on,
+    but the protocol addresses resources only by path, so fetching by that id
+    is impossible. Conflating them produces 404s on every download.
+
+    Not part of `tier` — this is a mechanical detail of the protocol, not a
+    statement about what identity information the provider offers.
+    """
 
     @property
     def tier(self) -> int:
@@ -69,6 +80,7 @@ class Capabilities:
             "change_feed": self.change_feed,
             "hash_without_download": self.hash_without_download,
             "permissions": self.permissions,
+            "addressable_by_id": self.addressable_by_id,
             "tier": self.tier,
         }
 
@@ -95,16 +107,6 @@ class SourceObservation:
     content_hash: str | None = None
     """Set when the connector could obtain it. May be absent on tier 2/3."""
     extra: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def address(self) -> str:
-        """The connector's addressing key for this object.
-
-        The provider's stable id where one exists, otherwise the path. Callers
-        pass this to `get_content` / `get_metadata`; the connector knows which
-        of the two it issued.
-        """
-        return self.source_object_id or self.path
 
     @property
     def parent_path(self) -> str:
@@ -177,3 +179,18 @@ class DocumentEvent:
         else:
             where = f" {self.path or self.previous_path or ''}"
         return f"{self.type.value}[{self.document_id[:8]}]{where}"
+
+
+def addressing_key(
+    capabilities: Capabilities, source_object_id: str | None, path: str | None
+) -> str | None:
+    """How to address one object for `get_content` / `get_metadata`.
+
+    One rule, one place. Identity and addressing are different questions: a
+    provider can hand out a durable id that it will not accept back as a
+    locator (WebDAV does exactly this), so the choice is driven by a declared
+    capability rather than by whichever field happens to be populated.
+    """
+    if capabilities.addressable_by_id and source_object_id:
+        return source_object_id
+    return path
