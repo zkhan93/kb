@@ -16,7 +16,13 @@ Documents live scattered across storage providers — Dropbox, SharePoint, Confl
 - **ECM (M-Files, Alfresco)** — wants to *own* the repository, not sit beside it.
 - **Personal DMS (Paperless-ngx)** — ingests and owns your files; single source, no federation.
 
-The empty quadrant — and our product — is: **self-hosted + source-agnostic + durable identity + AI enrichment as plugins.**
+The near-empty quadrant — and our product — is: **self-hosted + source-agnostic + durable identity + AI enrichment as plugins.**
+
+One occupant, found by research: **Atolio** genuinely ships self-hosted and
+air-gapped, with no content egress and customer-supplied models. But it publishes
+*nothing* on identity, rename/move semantics, or history, and its AWS Marketplace
+floor is **$10,000/month**. The deployment boundary being someone's entire
+commercial wedge is validation that the boundary matters.
 
 ## 2. What we are building (and what we are not)
 

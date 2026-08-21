@@ -556,3 +556,209 @@ with each other**, and 11 of the 37 are database variants.
   Graph connectors)"* (in-doc from ms.date 2024-11-07), then *"Microsoft 365 Copilot is now named Microsoft
   Copilot"* (2026-07-09). The agent kept the old name (`aka.ms/gca`, `GcaHostService`) and the API
   namespace is unchanged (`microsoft.graph.externalConnectors`).
+
+---
+
+## 4. Elastic, Box AI, Dropbox Dash
+
+### 4.1 Elastic — the only vendor where you run the ingestion tier, because they made you
+
+**Workplace Search is dead.** Announcement, 15 Apr 2025:
+*"We're announcing the deprecation of App Search and Workplace Search, in version 9.0"* and
+*"They are still available in all the latest 8.x versions and will be supported for 27 months after the
+EOL announcement"* ([elastic.co/blog](https://www.elastic.co/blog/search-for-enterprise-serverless)).
+Removal is explicit: *"Enterprise Search will no longer be available in Elastic version 9.0 and beyond"*
+([upgrading-to-9-x](https://www.elastic.co/guide/en/enterprise-search/current/upgrading-to-9-x.html)).
+Lifecycle: **Retirement Notice 15-Apr-2025 · End of Maintenance 15-Jan-2027 · End of Support 15-Jul-2027**
+([elastic.co/support/eol](https://www.elastic.co/support/eol)).
+**Stated reason, quoted:** the products were built *outside* Elasticsearch, so
+*"the flexibility and the capability of the offerings was limited. Users couldn't directly query
+Elasticsearch at scale"*, and it was *"difficult to bring semantic search or vector search into these
+simplified experiences."*
+
+**The successor is also dying.** *"Search Applications is a beta feature and is not recommended for new
+users in Elasticsearch 9.x"* and in 9.2+ *"This feature is unavailable for new users and is hidden from
+the navigation menu"*
+([docs](https://www.elastic.co/docs/solutions/elasticsearch-solution-project/search-applications)).
+Elastic is now on attempt three, **Agent Builder** (9.2, extended in 9.4).
+**Elastic has burned two enterprise-search abstraction layers in three years.**
+
+**Connectors survived by being downgraded from SaaS to self-hosted — a direct cost transfer to customers.**
+Release notes: *"Enterprise Search is not available in Elastic 9.0+, including App Search, Workplace
+Search, the Elastic Web Crawler, **and Elastic managed connectors**"*; upgrade doc: *"Before upgrading, you
+must convert all existing managed connectors to self-managed connectors, which are deployed on your own
+infrastructure."* Elastic Cloud customers *cannot upgrade* until the Upgrade Assistant confirms every
+connector has been converted.
+
+**Count: 32 in the live docs table** ([search-connectors](https://www.elastic.co/docs/reference/search-connectors/)),
+**33 in the repo's REFERENCE.md**, and **3 more in code that appear in neither** (`gitlab`, `sandfly`,
+`directory`, repo HEAD 2026-08-20). 22 GA / 8 preview / 1 beta / 1 example. Docs-code drift is real.
+Self-hosting is unambiguous: *"The connector service is a Python application that you must run on your own
+infrastructure"*, *"You can run them from source or in a Docker container"* — with the hard constraint
+*"Your self-deployed connector service version must match your Elasticsearch version"* and
+*"Elastic does not support deployments running mismatched versions."* Code is **Elastic License 2.0**
+(source-available, not Apache). Connectors run at Basic; **DLS requires Platinum+** — and note that
+Platinum on self-managed is footnoted *"Existing customers only"*, so new self-managed customers must buy
+Enterprise ([pricing/self-managed](https://www.elastic.co/pricing/self-managed), no published numbers).
+
+**"Incremental sync" is largely a write-path optimisation, not a delta.** Elastic says so:
+*"An incremental sync only syncs data changes since the last full or incremental sync"* — but
+**"your connector will still fetch all data from the third-party data source"**; the saving is that
+*"If a document already exists in Elasticsearch with the same timestamp, then this document does not need
+updating and will not be sent to Elasticsearch"*
+([content syncs](https://www.elastic.co/docs/reference/search-connectors/content-syncs)).
+**10 of 32 are full-sync only** (GraphQL, MSSQL, MongoDB, MySQL, Notion, Oracle, PostgreSQL, Redis, S3,
+Slack). **Only SharePoint Online uses a real provider delta token** — the code carries
+`DELTA_LINK_KEY = "@odata.deltaLink"`, `drive_items_delta()`, `/drives/{drive_id}/root/delta`, and
+`DEVELOPING.md` names it the reference implementation with cursor shape
+`{"site_drives": {"{site_drive_id}": "{delta_link}"}}` plus the telling note *"The structure of the
+`sync_cursor` is connector dependent."* **Dropbox and Google Drive connectors do not use their providers'
+cursors.**
+
+**Identity: no framework rule, and demonstrably inconsistent per connector.** Stable-id connectors survive
+a rename (Box `doc["_id"] = doc.pop("id")`, Drive `"_id": file_id`, Dropbox `"_id": response.get("id")`,
+OneDrive/Teams/GCS). **Path- or name-keyed connectors do not** — GitLab `f"file_{project_id}_{file_path}"`,
+Directory `hash_id(str(path))`, Oracle `f"{self.database}_{table}_{keys_value}"`. Combined with full-sync
+deletion (*"remove any documents from the Elasticsearch index which were not part of the batch just
+ingested"*), a rename on a path-keyed connector is **delete + create: the document and its derived work are
+destroyed.** Grepping `rename`/`move` across `docs/*.md` returns nothing relevant — **not documented.**
+
+**Maintenance burden, measured:** ~**3,606 lifetime PRs** (3,584 closed + 22 open), **311 PRs in 90 days**,
+**175 open issues** (68 bugs) across **32 connectors** — roughly **3.5 PRs/day**. Release notes read as a
+log of upstream breakage; see §5A for the Jira four-release saga and the silent-data-loss issues.
+
+### 4.2 Box AI — no self-hosting, and AI data residency is a 2027 promise
+
+**No on-prem, VPC, or no-egress option exists.** Box frames the absence as the feature:
+Zones runs *"without the operational overhead of managing on-premises hardware"*
+([box.com/zones](https://www.box.com/zones)). An explicit Box denial of self-hosting is not published;
+the conclusion rests on an absent SKU plus an affirmatively SaaS architecture — `unverified` as a quote,
+sound as a conclusion.
+
+**Where inference happens is deliberately vague:** *"The Box AI Platform is an internal Box service that
+handles AI queries. Based on the query, it retrieves relevant parts of content and sends the query together
+with the relevant text to an AI model (typically one that is hosted in a location like Azure or GCP)"*
+([Box AI FAQ](https://support.box.com/hc/en-us/articles/45720614801171-Box-AI-Frequently-Asked-Questions)).
+Note *"typically"* and *"a location like"* — no region commitment. Model hosts are encoded in the ids:
+OpenAI via Azure, Gemini via Vertex, Claude via **Bedrock** (`aws__claude_opus_5`), Llama/Mistral via IBM
+([ai-models](https://developer.box.com/guides/box-ai/ai-models)). Every AI/ML subprocessor is **United
+States** ([subprocessors](https://www.box.com/legal/subprocessors)).
+
+Retention/training language is strong but lives on a support FAQ, not the DPA (`unverified` as
+contractual): *"Box model providers do not log or store any information that a customer submits"*;
+*"Our providers delete Box AI queries and results from their systems immediately once a response is
+returned"*; *"Box's model providers do not train on any data that they receive from Box."* The principles
+page is weaker: *"Box will not train AI models on our customers' content **without their explicit
+approval**"* ([boxaiprinciples](https://www.box.com/legal/boxaiprinciples)).
+
+**The residency gap is the headline, and Box concedes it.** Zones covers **storage** and some compute, not
+AI inference; per Box's blog, *"Box has announced plans to bring in-region storage and processing to custom
+metadata later in 2026, with in-region storage and processing for **Box AI, workflow, and search to follow
+in 2027**"*
+([blog.box.com](https://blog.box.com/box-zones-expands-10-regions-greater-choice-deeper-processing-and-path-region-ai)).
+KeySafe explicitly excludes the AI subsystem: *"AI session data and related metadata are not currently
+KeySafe-compatible"*; *"The vector store and search capability that power Box AI are not currently
+KeySafe-compliant"*; *"Vector embeddings for Box AI for Hubs are encrypted with Box-managed keys, not
+customer-managed keys"* ([About KeySafe](https://docs.box.com/en/box-compliance/keysafe/about-keysafe)).
+**For a confidential investor corpus, that is disqualifying: the embeddings of your documents are
+encrypted with Box's keys, not yours.**
+
+**Pricing / entitlements:** AI Units per month by plan — Business/Business Plus **0**, Enterprise **1,000**,
+Enterprise Plus **2,000**, Enterprise Advanced **20,000**
+([AI features by plan](https://support.box.com/hc/en-us/articles/43797379758739-Box-AI-Features-in-Business-Plans),
+[understanding AI units](https://docs.box.com/en/box-ai/understanding-ai-units-in-box)). Multi-document
+and Hub Q&A are gated at Enterprise Plus; **every API call is chargeable regardless of plan** — "unlimited
+questions" applies to the web UI only. Hard ceilings: **first 2 MB of a document indexed**, **20,000 files
+per Hub**, 2M files enterprise-wide. Enterprise Advanced list price and dollars-per-AI-Unit are not
+published (`unverified`).
+
+**Box indexes nothing outside Box.** Hubs accept Box files, Box folders and hyperlinks (navigation tiles,
+not indexed content). **There is no inbound connector framework anywhere in Box's docs.** The Box MCP
+server is strictly outbound. And Box argues *against* our whole category — its own doc contrasts the search
+pattern (*"User files and data stay inside Box unless explicitly returned in a query"*) with the indexing
+pattern, where *"User files and data from Box are copied and stored in an external environment"* and
+*"Permission checks are managed by the third party in their environment and **can be out of sync with
+Box**"*
+([Connecting to Box from Third-Party AI Apps](https://support.box.com/hc/en-us/articles/48273464323987-Connecting-to-Box-from-Third-Party-AI-Apps)).
+That is the sharpest published argument against building what we are building — and it is a permissions
+argument, not a capability one.
+
+### 4.3 Dropbox Dash — cloud-only, US-only, and being dissolved into the core product
+
+**Connectors: 26 real, 52 is marketing.** The connected-apps page shows 52 tiles, but each carries an
+integration-type label: **26 "Full Integration"** (indexed: Airtable, Asana, Canva, Confluence, Dropbox,
+GitHub, Gmail, Gong, Google Calendar, Drive, HubSpot, Jira, Lucid, OneDrive, Outlook, Teams, Miro, Monday,
+Notion, OneNote, Salesforce, Slack, Smartsheet, Workday, Zendesk, Zoom) and **26 "Web History"** — browser
+history surfacing only, not indexed (Box, ClickUp, Figma, ServiceNow, Trello…)
+([connected-apps](https://dash.dropbox.com/features/connected-apps)). The help centre gives a **third
+number, 25** ([help.dropbox.com](https://help.dropbox.com/integrations/connect-apps-to-dash), updated
+24 Jul 2026), and links a Marketo connector on no list at all. Cite 26 with the caveat.
+
+**Pricing:** **Dash for Teams $15/user/mo billed yearly ($19 monthly), up to 100 users; Dash for Business
+$35/user/mo, billed yearly only, over 100 users** ([plans](https://dash.dropbox.com/plans)), 50% off for
+existing Dropbox business customers. Dash is a **separate SKU**. Future metering risk, verbatim:
+*"In the future, plans may include a limit on how many items each member can use with Dash"* and
+*"Dropbox determines, at its sole discretion, what qualifies as an item in a connected app."*
+
+**No self-hosting — affirmatively, not merely by omission.** Security whitepaper (V2026.3, p.17):
+*"Dash is a **multi-tenant**, Software as a Service application, meaning that all customer data is stored
+in the same data stores"* and *"currently Dash does does not offer an option for data storage outside of
+the US"* (typo verbatim)
+([whitepaper](https://aem.dropbox.com/cms/content/dam/dropbox/warp/en-us/dash/Dash-Security-Architecture-Overview_Whitepaper.pdf)).
+**Trap:** the whitepaper's "Managed deployments" section is client-endpoint distribution (MSI/PKG/managed
+extension), not a deployment model. The strongest control offered is data exclusions, with a disclosed
+**6–24 hour propagation delay** and *"limited to certain connected work apps."*
+Sub-processors flagged for *"Large Language Model Processing"*: **Google, OpenAI, AWS, Microsoft, Groq,
+Parallel Web Systems** — all US
+([Dash sub-processors](https://www.dropbox.com/privacy/subprocessor/dash), 29 Apr 2026).
+Most inference runs in *"a Dropbox managed environment on Microsoft Azure"*
+([trust.dropbox.com](https://trust.dropbox.com/?itemName=ai)) with 90-day retention and no third-party
+training. **Human review is disclosed:** *"Dropbox may manually review snippets of the questions you ask
+and the responses you receive."* And the AI-principles wording is consent-gated, not absolute:
+*"We will not build generative AI models using customer content **without consent**"*
+([ai-principles](https://www.dropbox.com/ai-principles)) — while the whitepaper adds
+*"We may use other types of data—like data related to your usage of or interactions with the product—to
+improve and fine-tune Dash."*
+
+**Identity and history: a strong documented negative.** Across the whitepaper and Dropbox's own Dash
+engineering post, the strings `file_id`, `content_hash`, `list_folder`, cursor/delta, "rename", "moved" and
+"version history" appear **zero times**; the five hits for "identity" are all user/SSO identity. What Dash
+documents collecting is *"document titles, links, content snippets, ACLs, and usage signals"* — **titles
+and links, both of which change on rename or move, with no immutable identifier mentioned.**
+**Dash does not appear to use Dropbox's own `file_id` / `content_hash` / delta cursors even for its own
+Dropbox connector**, which is described at the same generic level as every third-party one. That is a
+striking finding: the one vendor that owns durable file identity end-to-end does not exploit it.
+Architecture: *"we prioritized reasonable latency but also high-quality and reasonable data freshness, with
+both periodic data syncs and the implementation of webhooks **whenever appropriate**"*, and they name the
+tradeoff — *"Frequent re-indexing processes can hinder system throughput or spike latency"*; retrieval is
+lexical-first with *"On-the-fly chunking: Documents are chunked at query time"*
+([dropbox.tech](https://dropbox.tech/machine-learning/building-dash-rag-multi-step-ai-agents-business-users)).
+
+**Market signal — Dash is being folded into core and was never monetised.** Q2 2026 prepared remarks,
+incoming CEO Ashraf Alkarmi: *"we've come to see the bigger opportunity as **Dash and Core together**,
+bringing that same in-context intelligence natively into the Dropbox experience for all of our customers,
+**not a standalone product for a subset of them**"*, plus a rename — *"we are transitioning the rollout of
+what we previously called Dash in Dropbox to the next-generation **Smart FSS** experience"*
+([investor remarks](https://investors.dropbox.com/static-files/47c520a5-a888-4a35-98d2-d20440d56518)).
+**Dash ARR has never been disclosed** in five quarters of remarks; the only concrete deal cited is
+*"a six-figure international deal."* Dash currently shows up as a **cost**: *"our gross margin guidance
+assumes modest pressure this year from embedding Dash intelligence natively into Dropbox."*
+The Oct 2024 RIF named it: *"we've decided to reduce our global workforce by approximately **20% or 528
+Dropboxers**"* and *"Our FSS business has matured, and we've been working to build our next phase of growth
+with products like Dash. However, navigating this transition while maintaining our current structure and
+investment levels is no longer sustainable"*
+([8-K](https://www.sec.gov/Archives/edgar/data/1467623/000146762324000045/dbx-20241030.htm)).
+Leadership change: Alkarmi appointed **Co-CEO effective 26 May 2026**, Houston to Executive Chairman
+([8-K](https://www.sec.gov/Archives/edgar/data/1467623/000146762326000034/dbx-20260521.htm)).
+Revenue: **Q2 2026 $631.5M, up 0.9% YoY**; FY2026 guidance **$2.513–2.523B, below FY2024's $2,548M**.
+**Contrast Box: revenue up 11% YoY** to $306M with Levie attributing it to AI —
+*"Customers are adopting Enterprise Advanced to manage and connect their organization's unique content to
+AI agents"*
+([Box 8-K](https://www.sec.gov/Archives/edgar/data/1372612/000119312526239239/box-ex99_1.htm)).
+Fairness caveat: Box discloses no Enterprise Advanced seat count or Box AI ARR either — the defensible
+contrast is 11% vs 0.9% aggregate growth plus the fact that Box books AI as a growth driver while Dropbox
+books Dash as a margin cost.
+
+**B3 answered directly: confirmed — neither Dropbox Dash nor Box AI offers any on-prem or no-egress
+deployment.** Dash is affirmatively multi-tenant and US-only; Box's AI subsystem is excluded from its own
+customer-key and residency controls until 2027 at the earliest.

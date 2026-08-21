@@ -127,6 +127,48 @@ with the copy step disabled. All of them are read-write, which is what makes a
 5-minute poll rational — so **our read-only constraint is not a limitation, it
 is the simplification that makes correct reconciliation affordable.**
 
+### One correction: the self-hosted quadrant is not empty
+
+**Atolio** occupies it, and the documentation is unambiguous — *"Deployment
+guides for Atolio on Kubernetes you operate yourself, on-premise or air-gapped"*,
+and the strongest data-handling quote in the survey: *"No indexed content or
+query data leaves your infrastructure boundary to reach Atolio-operated
+systems."* Models are the customer's, including self-hosted Llama. ~42 shipping
+connectors. Sync is claimed as *"rolling… without full re-crawls"*, corroborated
+by their Google scopes (`drive.activity.readonly`).
+
+So VISION.md's claim that this quadrant is empty was wrong. What is true:
+
+- **Identity and history: nothing published at all.** No document-id contract,
+  no rename/move semantics, no version or prior-location surface anywhere on
+  their site or docs, no patents located. Unknown, not proven absent.
+- **$10,000/month on AWS Marketplace** — a ~$120k/yr floor, plus a real
+  professional-services attach. Not a self-hosting option for a team.
+- ~21 employees, $24M total, Series A Sep 2025. Alive and accelerating (USAF
+  SBIR Phase II, Carahsoft public-sector distribution).
+
+Their wedge is precisely ours — the deployment boundary — which is validation
+that the boundary matters commercially, and a warning that we are not alone in
+seeing it.
+
+### Market signal: the hyperscalers are retreating from this category
+
+- **Amazon Kendra** is in *"Maintenance Mode, effective June 30, 2026"* and
+  *"as of July 30, 2026, the service is no longer open to new customers."* AWS
+  publishes the migration cliff itself: **"Kendra: 32+ connectors | Bedrock
+  Managed KB: 7 connectors."**
+- **Amazon Q Business** — *"no longer open to new customers"*, with an
+  AWS-admitted security regression on migration: *"you lose the per-user and
+  per-group access distinctions that Q Business enforced at the index level."*
+- **Google Cloud Search**: no formal EOL, but a redirect chain into Gemini
+  Enterprise — operational, unmarketed.
+- **Microsoft** renamed twice and retired nothing.
+
+Elastic Workplace Search was discontinued; AWS has now effectively exited
+twice over. **Connector-maintenance economics are visibly defeating large
+vendors**, which cuts both ways: it is why the gap persists, and it is the main
+risk to us attempting breadth.
+
 ### The surviving claim, stated precisely
 
 > External-provider sync with real cursors, joined to content-addressed derived
@@ -212,6 +254,7 @@ element IDs with the filename, so `unique_element_ids=False` plus a normalised
 
 ### Still outstanding
 
-The commercial steelman (Glean / LlamaCloud / Ragie / Dropbox Dash / Copilot
-connectors), briefed to make the strongest possible case *against* building.
-This document should not be treated as final until it lands.
+The commercial steelman's own verdict section (§F) is not yet written — its
+findings above were read from the in-progress file. Its brief was to make the
+strongest possible case *against* building. Treat the recommendation as
+provisional until that section lands.
