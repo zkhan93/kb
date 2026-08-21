@@ -29,6 +29,15 @@ SECRET_KEY = re.compile(
 #: Keys that merely *point* at a secret and are safe — indeed useful — to show.
 REF_KEY = re.compile(r"_ref$|^refs?$", re.I)
 
+#: Recognised credential schemes.
+#:
+#: `env` and `file` suit immutable deployments, where configuration is baked in
+#: and nothing should be settable at runtime. Neither can be written from a web
+#: form, which is why `store` exists: a managed store the API can write to, so a
+#: source is configurable end to end from the UI without a secret ever entering
+#: the registry database or an API response. See kb.secrets.
+SCHEMES = frozenset({"env", "file", "store"})
+
 
 @dataclass(frozen=True)
 class CredentialRef:
@@ -42,28 +51,41 @@ class CredentialRef:
         if not isinstance(raw, str) or ":" not in raw:
             return None
         scheme, _, name = raw.partition(":")
-        if scheme not in {"env", "file"} or not name:
+        if scheme not in SCHEMES or not name:
             return None
         return cls(scheme=scheme, name=name)
 
     def __str__(self) -> str:
         return f"{self.scheme}:{self.name}"
 
-    def resolve(self) -> str | None:
-        """Read the secret. Connectors call this; nothing else should."""
+    def resolve(self, store: Any | None = None) -> str | None:
+        """Read the secret. Connectors call this; nothing else should.
+
+        `store` is required for the `store:` scheme and ignored otherwise, so a
+        caller that never configures a managed secret needs no store at all.
+        """
         if self.scheme == "env":
             return os.environ.get(self.name)
         if self.scheme == "file":
             path = Path(self.name).expanduser()
             return path.read_text().strip() if path.is_file() else None
+        if self.scheme == "store":
+            if store is None:
+                raise ValueError(
+                    f"credential {self!s} needs a secret store, but none was "
+                    "supplied. Pass one to the connector factory."
+                )
+            return store.get(self.name)
         return None
 
-    def present(self) -> bool:
+    def present(self, store: Any | None = None) -> bool:
         """Whether the secret resolves, without reading it into a return value."""
         if self.scheme == "env":
             return bool(os.environ.get(self.name))
         if self.scheme == "file":
             return Path(self.name).expanduser().is_file()
+        if self.scheme == "store":
+            return store is not None and store.get(self.name) is not None
         return False
 
 
@@ -106,7 +128,9 @@ def redact(config: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def credential_statuses(config: dict[str, Any]) -> list[CredentialStatus]:
+def credential_statuses(
+    config: dict[str, Any], store: Any | None = None
+) -> list[CredentialStatus]:
     """Every credential this source references, and whether it resolves."""
     found: list[CredentialStatus] = []
     for key, value in config.items():
@@ -122,7 +146,7 @@ def credential_statuses(config: dict[str, Any]) -> list[CredentialStatus]:
                     ref=str(ref),
                     scheme=ref.scheme,
                     location=ref.name,
-                    present=ref.present(),
+                    present=ref.present(store),
                 )
             )
     return found

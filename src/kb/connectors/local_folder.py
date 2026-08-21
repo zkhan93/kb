@@ -22,6 +22,7 @@ from typing import Any
 from kb.events import (
     Capabilities,
     ChangeBatch,
+    CheckResult,
     Enumeration,
     SourceObservation,
     namespaced_hash,

@@ -138,6 +138,35 @@ class Capabilities:
         }
 
 
+@dataclass
+class CheckResult:
+    """What a connector learned from one cheap probe of its source.
+
+    Exists because configuring a source and discovering it does not work are
+    usually separated by a long first scan. A precheck collapses that: the UI
+    can say "authenticated, Nextcloud, file ids present, tier 2" before anything
+    is persisted. `unstructured`, Airbyte and Nango all converged on the same
+    method independently, which is a strong signal for something that looks
+    optional.
+    """
+
+    ok: bool
+    summary: str
+    """One line, written for the person configuring the source, not for a log."""
+    detail: dict[str, Any] = field(default_factory=dict)
+    capabilities: Capabilities | None = None
+    """What the connector will actually claim once configured — which may differ
+    from the declared default if, say, the server turns out not to issue ids."""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "summary": self.summary,
+            "detail": self.detail,
+            "capabilities": self.capabilities.as_dict() if self.capabilities else None,
+        }
+
+
 # ---------------------------------------------------------------------------
 # Raw source events (Layer 1 output)
 # ---------------------------------------------------------------------------

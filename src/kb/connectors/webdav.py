@@ -31,7 +31,13 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
 from kb.credentials import CredentialRef
-from kb.events import Capabilities, ChangeBatch, Enumeration, SourceObservation
+from kb.events import (
+    Capabilities,
+    ChangeBatch,
+    CheckResult,
+    Enumeration,
+    SourceObservation,
+)
 
 DAV = "DAV:"
 OC = "http://owncloud.org/ns"
@@ -163,8 +169,14 @@ class WebDavConnector:
             )
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> WebDavConnector:
-        """Build from stored source configuration, resolving secret references."""
+    def from_config(
+        cls, config: dict[str, Any], store: Any | None = None
+    ) -> WebDavConnector:
+        """Build from stored source configuration, resolving secret references.
+
+        `store` backs the `store:` credential scheme — the one that can be set
+        from the UI. `env:` and `file:` need nothing.
+        """
         base_url = config.get("base_url")
         if not base_url:
             raise WebDavError("webdav source needs a base_url")
@@ -175,7 +187,7 @@ class WebDavConnector:
             ref = CredentialRef.parse(ref_value)
             if ref is None:
                 raise WebDavError(f"malformed credential reference {ref_value!r}")
-            password = ref.resolve()
+            password = ref.resolve(store)
             if password is None:
                 raise WebDavError(
                     f"credential {ref} is not set — export it before scanning"
@@ -284,6 +296,62 @@ class WebDavConnector:
             }
 
     # -- connector interface ----------------------------------------------
+
+    def check(self) -> CheckResult:
+        """One PROPFIND against the root. Never walks the tree."""
+        try:
+            entries = self._propfind(self.root_path, depth="1")
+        except WebDavError as exc:
+            return CheckResult(
+                ok=False,
+                summary=str(exc),
+                detail={"base_url": self.base_url, "root_path": self.root_path},
+            )
+        except Exception as exc:  # transport, TLS, DNS — all report the same way
+            return CheckResult(
+                ok=False,
+                summary=f"could not reach {self.base_url}: {exc.__class__.__name__}: {exc}",
+                detail={"base_url": self.base_url, "root_path": self.root_path},
+            )
+
+        children = [e for e in entries if e["path"].rstrip("/") != self.root_path.rstrip("/")]
+        with_ids = [e for e in children if e["fileid"]]
+        collection_etags = [
+            e for e in children if e["is_dir"] and e["etag"]
+        ]
+        caps = self.capabilities
+
+        # The flavor is a promise about the server. If it turns out to be wrong,
+        # say so here rather than failing mid-scan.
+        warning = None
+        if caps.stable_object_id and children and not with_ids:
+            warning = (
+                f"flavor={self.flavor!r} expects oc:fileid but the server returned "
+                'none — use flavor="generic" so identity falls back to content hashing'
+            )
+
+        parts = [f"connected — {len(children)} entr{'y' if len(children) == 1 else 'ies'} at {self.root_path}"]
+        if with_ids:
+            parts.append("file ids present")
+        if caps.propagating_collection_marker and collection_etags:
+            parts.append("collection etags present (incremental scans available)")
+        if warning:
+            parts.append(f"warning: {warning}")
+
+        return CheckResult(
+            ok=warning is None,
+            summary="; ".join(parts),
+            detail={
+                "base_url": self.base_url,
+                "root_path": self.root_path,
+                "flavor": self.flavor,
+                "entries": len(children),
+                "with_file_ids": len(with_ids),
+                "collection_etags": len(collection_etags),
+                "warning": warning,
+            },
+            capabilities=caps,
+        )
 
     def list_changes(self, cursor: dict[str, Any] | None = None) -> ChangeBatch:
         """Walk the tree, skipping subtrees the server says are unchanged.

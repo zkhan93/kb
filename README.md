@@ -9,8 +9,10 @@ originals.
   PageIndex, and chat are add-ons that plug into it.
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit, what each
   component is deliberately not allowed to know, and the contracts between them.
-- [docs/research/](docs/research/) — verified provider API findings (Dropbox,
-  SharePoint/Graph) that shaped the design.
+- [docs/playbook.md](docs/playbook.md) — the features that decide success and
+  the reusable learnings behind them, distilled from the research below.
+- [docs/research/](docs/research/) — verified provider API findings and the
+  adversarial competitive survey that shaped the design.
 
 ## Status — M1 core, working
 

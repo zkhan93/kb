@@ -1,8 +1,20 @@
-"""Read-only HTTP surface: what is configured, and what is being tracked.
+"""HTTP surface: what is configured, what is being tracked, and source setup.
 
-Every endpoint is a GET. There is no write path at all — not "no write path
-yet", but by construction, because the thing an operator most needs from an
-inspector is confidence that looking cannot break anything.
+The write path is deliberately narrow and worth stating precisely, because an
+earlier revision had none at all:
+
+  * Writable: source configuration. Create, edit, delete a source; store its
+    credential; probe it; trigger a scan.
+  * Not writable, by construction: documents, locations, versions, content
+    objects, derived artifacts, and the event log. Nothing here can edit,
+    delete, or fabricate a fact about the corpus. The registry is written only
+    by the identity engine, in response to what a source actually reported.
+  * Never writable: the sources themselves. Every connector is read-only
+    against its provider; there is no code path that writes to Nextcloud, an
+    NFS mount, or anything else we index.
+
+So "scan now" is a write, and it can only cause the platform to observe. That
+is the boundary: configuration is editable, history is not.
 """
 
 from __future__ import annotations
@@ -12,11 +24,20 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from kb.credentials import credential_statuses, inline_secret_keys, redact
+from kb.connectors.factory import SCHEMA as KIND_SCHEMA
+from kb.connectors.factory import build as build_connector
+from kb.connectors.factory import kinds as connector_kinds
+from kb.credentials import (
+    SECRET_KEY,
+    credential_statuses,
+    inline_secret_keys,
+    redact,
+)
 from kb.processing import ProcessingService
 from kb.registry.models import (
     ContentObject,
@@ -29,6 +50,8 @@ from kb.registry.models import (
     SourceFolder,
 )
 from kb.registry.store import Registry
+from kb.secrets import secret_name
+from kb.sync import SyncService
 
 STATIC = Path(__file__).parent / "static"
 
@@ -37,7 +60,30 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def create_app(session_factory: sessionmaker[Session], *, token: str | None = None) -> FastAPI:
+class SourceBody(BaseModel):
+    """A source as the UI submits it.
+
+    `secrets` is write-only: values are moved into the secret store and replaced
+    by a `store:` reference in `config`, so no credential is ever persisted in
+    the registry or returned by any endpoint.
+    """
+
+    kind: str
+    name: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    secrets: dict[str, str] = Field(default_factory=dict)
+
+
+class SourceCreate(SourceBody):
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def create_app(
+    session_factory: sessionmaker[Session],
+    *,
+    token: str | None = None,
+    secret_store: Any | None = None,
+) -> FastAPI:
     """Build the inspector app.
 
     `token`, when set, is required as `Authorization: Bearer <token>` on every
@@ -110,6 +156,239 @@ def create_app(session_factory: sessionmaker[Session], *, token: str | None = No
                 .where(SourceFolder.source_id == source_id)
             )
             return payload
+
+    # -- source configuration (the only write path) ------------------------
+
+    def _store():
+        if secret_store is None:
+            raise HTTPException(
+                503,
+                "no secret store is configured, so credentials cannot be saved. "
+                "Start the API with one, or reference a credential with env: or file:.",
+            )
+        return secret_store
+
+    def _absorb_secrets(source_id: str, body: SourceBody) -> dict[str, Any]:
+        """Move submitted secrets into the store; leave a reference behind.
+
+        Also rejects a raw secret pasted into `config` directly — that value
+        would be persisted in the registry and shown in every listing, which is
+        exactly what the reference indirection exists to prevent.
+        """
+        config = dict(body.config)
+
+        offenders = [k for k in config if SECRET_KEY.search(k) and not k.endswith("_ref")]
+        if offenders:
+            raise HTTPException(
+                422,
+                f"put {', '.join(sorted(offenders))} under `secrets`, not `config` — "
+                "config is stored in the registry and returned by the API, so a "
+                "credential there would leak.",
+            )
+
+        store = _store() if body.secrets else None
+        for key, value in body.secrets.items():
+            if not value:
+                continue
+            name = secret_name(source_id, key)
+            store.put(name, value)
+            config[f"{key}_ref"] = f"store:{name}"
+        return config
+
+    def _build(kind: str, config: dict[str, Any]):
+        try:
+            return build_connector(kind, config, secret_store)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(422, f"{exc.__class__.__name__}: {exc}") from exc
+
+    @app.post("/api/sources/check", dependencies=api)
+    def check_unsaved(body: SourceBody) -> dict[str, Any]:
+        """Probe a configuration without persisting anything.
+
+        Configure-then-test-then-save: discovering a typo after a long first
+        scan is the most common way these tools waste an afternoon. Secrets in
+        the body are NOT written to the store by this endpoint.
+        """
+        config = dict(body.config)
+        for key, value in body.secrets.items():
+            if value:
+                config[f"{key}_ref"] = "inline:probe"
+        connector = _build(body.kind, _probe_config(body, config))
+        try:
+            return connector.check().as_dict()
+        finally:
+            close = getattr(connector, "close", None)
+            if callable(close):
+                close()
+
+    def _probe_config(body: SourceBody, config: dict[str, Any]) -> dict[str, Any]:
+        """Inline the submitted secret for the duration of one probe only."""
+        probe = {k: v for k, v in config.items() if v != "inline:probe"}
+        for key, value in body.secrets.items():
+            if value:
+                probe[key] = value
+                probe.pop(f"{key}_ref", None)
+        return probe
+
+    @app.post("/api/sources", dependencies=api, status_code=201)
+    def create_source(body: SourceCreate) -> dict[str, Any]:
+        with session_factory() as s:
+            if s.get(Source, body.id) is not None:
+                raise HTTPException(409, f"source {body.id!r} already exists")
+            if body.kind not in connector_kinds():
+                raise HTTPException(
+                    422, f"unknown kind {body.kind!r}; available: {', '.join(connector_kinds())}"
+                )
+
+            config = _absorb_secrets(body.id, body)
+            connector = _build(body.kind, config)
+            registry = Registry(s)
+            registry.register_source(
+                source_id=body.id,
+                kind=body.kind,
+                name=body.name or body.id,
+                capabilities=connector.capabilities,
+                config=config,
+            )
+            s.commit()
+            src = s.get(Source, body.id)
+            return _source_payload(s, src)
+
+    @app.patch("/api/sources/{source_id}", dependencies=api)
+    def update_source(source_id: str, body: SourceBody) -> dict[str, Any]:
+        with session_factory() as s:
+            src = s.get(Source, source_id)
+            if src is None:
+                raise HTTPException(404, f"no source {source_id!r}")
+            if body.kind != src.kind:
+                raise HTTPException(
+                    422,
+                    f"cannot change kind from {src.kind!r} to {body.kind!r} — the "
+                    "documents already tracked belong to the old connector's "
+                    "identity space. Create a new source instead.",
+                )
+
+            # Merge, so omitting a secret leaves the stored one in place.
+            merged = {**(src.config or {}), **body.config}
+            body_with_merge = body.model_copy(update={"config": merged})
+            config = _absorb_secrets(source_id, body_with_merge)
+            connector = _build(body.kind, config)
+
+            src.config = config
+            src.capabilities = connector.capabilities.as_dict()
+            if body.name:
+                src.name = body.name
+            s.commit()
+            return _source_payload(s, s.get(Source, source_id))
+
+    @app.delete("/api/sources/{source_id}", dependencies=api)
+    def delete_source(
+        source_id: str,
+        purge: bool = Query(
+            False,
+            description="also tombstone this source's documents. Their derived "
+            "artifacts are retained, because artifacts belong to content, not "
+            "to a source.",
+        ),
+    ) -> dict[str, Any]:
+        with session_factory() as s:
+            src = s.get(Source, source_id)
+            if src is None:
+                raise HTTPException(404, f"no source {source_id!r}")
+            registry = Registry(s)
+            active = registry.active_documents(source_id)
+
+            if active and not purge:
+                raise HTTPException(
+                    409,
+                    f"source {source_id!r} still tracks {len(active)} document(s). "
+                    "Pass ?purge=true to tombstone them, or leave the source in "
+                    "place to keep its history queryable.",
+                )
+
+            for doc in active:
+                registry.tombstone(doc)
+
+            removed_secrets = 0
+            if secret_store is not None:
+                prefix = getattr(secret_store, "delete_prefix", None)
+                if callable(prefix):
+                    removed_secrets = prefix(source_id)
+                else:
+                    for name in list(secret_store.names()):
+                        if name == source_id or name.startswith(source_id + "."):
+                            secret_store.delete(name)
+                            removed_secrets += 1
+
+            s.delete(src)
+            s.commit()
+            return {
+                "deleted": source_id,
+                "tombstoned_documents": len(active),
+                "removed_secrets": removed_secrets,
+            }
+
+    @app.post("/api/sources/{source_id}/check", dependencies=api)
+    def check_saved(source_id: str) -> dict[str, Any]:
+        with session_factory() as s:
+            src = s.get(Source, source_id)
+            if src is None:
+                raise HTTPException(404, f"no source {source_id!r}")
+            kind, config = src.kind, dict(src.config or {})
+        connector = _build(kind, config)
+        try:
+            return connector.check().as_dict()
+        finally:
+            close = getattr(connector, "close", None)
+            if callable(close):
+                close()
+
+    @app.post("/api/sources/{source_id}/sync", dependencies=api)
+    def sync_source(source_id: str) -> dict[str, Any]:
+        """Run one scan now.
+
+        Inline, and honestly so: a first scan over a large corpus will take as
+        long as it takes. Incremental scans are cheap where the provider
+        propagates collection etags. This becomes an enqueue once there is a
+        worker to enqueue onto.
+        """
+        with session_factory() as s:
+            src = s.get(Source, source_id)
+            if src is None:
+                raise HTTPException(404, f"no source {source_id!r}")
+            kind, config = src.kind, dict(src.config or {})
+
+        connector = _build(kind, config)
+        try:
+            report = SyncService(session_factory).sync(connector, source_id)
+        except Exception as exc:
+            raise HTTPException(502, f"{exc.__class__.__name__}: {exc}") from exc
+        finally:
+            close = getattr(connector, "close", None)
+            if callable(close):
+                close()
+
+        return {
+            "source": source_id,
+            "counts": report.counts,
+            "events": [str(e) for e in report.events[:200]],
+            "truncated": len(report.events) > 200,
+            "processed": {
+                doc: {"computed": r.computed, "reused": r.reused}
+                for doc, r in report.processed.items()
+            },
+        }
+
+    @app.get("/api/kinds", dependencies=api)
+    def kinds() -> dict[str, Any]:
+        """What can be configured, and the fields each kind understands."""
+        return {
+            "kinds": [
+                {"kind": k, "fields": KIND_SCHEMA.get(k, {})} for k in connector_kinds()
+            ]
+        }
 
     def _source_payload(s: Session, src: Source) -> dict[str, Any]:
         config = src.config or {}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from kb.events import Capabilities, ChangeBatch, SourceObservation
+from kb.events import Capabilities, ChangeBatch, CheckResult, SourceObservation
 
 
 @runtime_checkable
@@ -23,6 +23,15 @@ class SourceConnector(Protocol):
     @property
     def capabilities(self) -> Capabilities:
         """Declared once; drives the identity engine's resolution strategy."""
+        ...
+
+    def check(self) -> CheckResult:
+        """Probe the source cheaply and report what was found.
+
+        Must be safe to call against an unconfigured or unreachable source: a
+        failure is a CheckResult with ok=False, not an exception. Must not
+        enumerate the corpus — one request is the target.
+        """
         ...
 
     def list_changes(self, cursor: dict[str, Any] | None = None) -> ChangeBatch:

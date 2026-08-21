@@ -13,7 +13,7 @@ from kb.connectors.local_folder import LocalFolderConnector
 from kb.connectors.webdav import WebDavConnector
 
 
-def _local(config: dict[str, Any]) -> LocalFolderConnector:
+def _local(config: dict[str, Any], store: Any | None = None) -> LocalFolderConnector:
     root = config.get("root")
     if not root:
         raise ValueError("local_folder source needs a root")
@@ -21,7 +21,7 @@ def _local(config: dict[str, Any]) -> LocalFolderConnector:
 
 
 #: kind -> builder. A new provider adds one line.
-BUILDERS: dict[str, Callable[[dict[str, Any]], Any]] = {
+BUILDERS: dict[str, Callable[..., Any]] = {
     "local_folder": _local,
     "webdav": WebDavConnector.from_config,
 }
@@ -35,21 +35,27 @@ SCHEMA: dict[str, dict[str, str]] = {
     "webdav": {
         "base_url": "e.g. https://cloud.example.com/remote.php/dav/files/alice (required)",
         "username": "account name",
-        "password_ref": "credential reference, e.g. env:KB_NEXTCLOUD_APP_PASSWORD",
+        "password_ref": "credential reference: store:<id>.password (set from the UI), "
+        "env:VAR, or file:/path",
         "root_path": "subdirectory to scan (default /)",
-        "flavor": "nextcloud | owncloud | generic — generic has no stable file ids",
+        "flavor": "nextcloud | owncloud | opencloud | generic — generic has no stable file ids",
         "verify_tls": "set false only for a self-signed internal server",
     },
 }
 
 
-def build(kind: str, config: dict[str, Any]):
+def build(kind: str, config: dict[str, Any], store: Any | None = None):
+    """Instantiate a connector for a stored source.
+
+    `store` backs the `store:` credential scheme; builders that need no secret
+    ignore it.
+    """
     builder = BUILDERS.get(kind)
     if builder is None:
         raise ValueError(
             f"no connector for kind {kind!r}. Available: {', '.join(sorted(BUILDERS))}"
         )
-    return builder(config)
+    return builder(config, store)
 
 
 def kinds() -> list[str]:

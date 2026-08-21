@@ -117,10 +117,43 @@ def test_bearer_token_is_enforced_when_configured(env):
     assert guarded.get("/api/health").status_code == 200
 
 
-def test_surface_is_read_only(client):
-    for method, path in (("post", "/api/documents"), ("delete", "/api/sources/sharepoint-x"),
-                         ("put", "/api/overview"), ("patch", "/api/documents")):
-        assert getattr(client, method)(path).status_code in (404, 405)
+def test_history_has_no_write_path(client):
+    """Configuration is editable. History is not.
+
+    Source setup became writable so it can be driven from the UI. Nothing about
+    the corpus did: no endpoint can create, edit or delete a document, a
+    location, a version, an artifact, or an event. The registry is written only
+    by the identity engine, in response to what a source actually reported —
+    which is what makes the event log trustworthy.
+    """
+    forbidden = [
+        ("post", "/api/documents"),
+        ("patch", "/api/documents"),
+        ("delete", "/api/documents"),
+        ("post", "/api/documents/anything"),
+        ("patch", "/api/documents/anything"),
+        ("delete", "/api/documents/anything"),
+        ("post", "/api/events"),
+        ("delete", "/api/events"),
+        ("post", "/api/overview"),
+        ("put", "/api/overview"),
+        ("post", "/api/processors"),
+    ]
+    for method, path in forbidden:
+        status = getattr(client, method)(path).status_code
+        assert status in (404, 405), f"{method.upper()} {path} should not exist, got {status}"
+
+
+def test_the_only_writable_thing_is_source_configuration(client):
+    """State the write surface explicitly, so widening it is a deliberate act."""
+    routes = {
+        (method, route.path)
+        for route in client.app.routes
+        for method in getattr(route, "methods", set())
+        if method in {"POST", "PATCH", "PUT", "DELETE"}
+    }
+    unexpected = {(m, p) for m, p in routes if not p.startswith("/api/sources")}
+    assert not unexpected, f"new write endpoints outside source config: {unexpected}"
 
 
 # -- credential module in isolation ------------------------------------------
@@ -149,3 +182,146 @@ def test_inline_secret_detection_ignores_references():
     assert inline_secret_keys({"secret_ref": "env:A"}) == []
     assert inline_secret_keys({"client_secret": "literal"}) == ["client_secret"]
     assert inline_secret_keys({"client_secret": ""}) == []
+
+
+# -- source configuration: the only write path -------------------------------
+
+@pytest.fixture
+def configurable(env, tmp_path):
+    """A client with a real secret store, for exercising the write path."""
+    from kb.secrets import FileSecretStore
+
+    store = FileSecretStore(tmp_path / "secrets" / "secrets.json")
+    client = TestClient(create_app(env.session_factory, secret_store=store))
+    client.store = store
+    client.env = env
+    return client
+
+
+def test_a_submitted_credential_never_comes_back_out(configurable, tmp_path):
+    """The security property this whole indirection exists for.
+
+    A password submitted from the UI must be persisted somewhere it can be used,
+    and must be unreachable through the API afterwards — not obscured, not
+    redacted on a best-effort basis, but absent from the registry entirely.
+    """
+    secret = "correct-horse-battery-staple"
+    body = {
+        "kind": "webdav",
+        "name": "OpenCloud",
+        "config": {
+            "base_url": "https://cloud.example.test/dav/spaces/abc",
+            "username": "zeeshan",
+            "flavor": "opencloud",
+        },
+        "secrets": {"password": secret},
+    }
+    created = configurable.post("/api/sources", json={**body, "id": "opencloud"})
+    assert created.status_code == 201, created.text
+
+    # The registry stores a reference, never the value.
+    stored = created.json()["config"]
+    assert stored["password_ref"] == "store:opencloud.password"
+    assert "password" not in stored
+
+    with configurable.env.session_factory() as s:
+        from kb.registry.models import Source
+
+        raw = s.get(Source, "opencloud").config
+    assert secret not in repr(raw), "the credential reached the registry"
+
+    # No endpoint returns it.
+    for path in ("/api/sources", "/api/sources/opencloud", "/api/overview"):
+        assert secret not in configurable.get(path).text, f"{path} leaked the credential"
+
+    # It is usable, and the UI can see that it is set without seeing it.
+    assert configurable.store.get("opencloud.password") == secret
+    creds = configurable.get("/api/sources/opencloud").json()["credentials"]
+    assert [c["present"] for c in creds] == [True]
+    assert secret not in repr(creds)
+
+
+def test_a_raw_secret_in_config_is_refused(configurable):
+    """Silently accepting it would persist a credential and show it in listings."""
+    response = configurable.post(
+        "/api/sources",
+        json={
+            "id": "sloppy",
+            "kind": "webdav",
+            "config": {
+                "base_url": "https://cloud.example.test/dav",
+                "password": "pasted-into-the-wrong-field",
+            },
+        },
+    )
+    assert response.status_code == 422
+    assert "under `secrets`" in response.text
+
+
+def test_configure_then_check_then_save(configurable, tmp_path):
+    """A probe must not persist anything, so a typo costs nothing."""
+    root = tmp_path / "docs"
+    root.mkdir()
+    (root / "a.txt").write_text("hello")
+
+    good = configurable.post(
+        "/api/sources/check", json={"kind": "local_folder", "config": {"root": str(root)}}
+    ).json()
+    assert good["ok"] is True
+    assert "1 file" in good["summary"]
+
+    bad = configurable.post(
+        "/api/sources/check",
+        json={"kind": "local_folder", "config": {"root": str(tmp_path / "nope")}},
+    ).json()
+    assert bad["ok"] is False
+    assert "does not exist" in bad["summary"]
+
+    # Neither probe created a source.
+    assert {s["id"] for s in configurable.get("/api/sources").json()["sources"]} == {
+        "local-test",
+        "sharepoint-x",
+    }
+
+
+def test_scan_now_indexes_and_reports(configurable, tmp_path):
+    root = tmp_path / "nfs"
+    root.mkdir()
+    (root / "memo.txt").write_text("Series B memo")
+
+    configurable.post(
+        "/api/sources",
+        json={"id": "nfs", "kind": "local_folder", "name": "NFS", "config": {"root": str(root)}},
+    )
+    report = configurable.post("/api/sources/nfs/sync").json()
+    assert report["counts"] == {"DocumentCreated": 1}
+
+    again = configurable.post("/api/sources/nfs/sync").json()
+    assert again["counts"] == {"DocumentUnchanged": 1}
+
+
+def test_deleting_a_tracked_source_needs_an_explicit_purge(configurable, tmp_path):
+    """Removing a config must not silently discard the history it accumulated."""
+    root = tmp_path / "nfs"
+    root.mkdir()
+    (root / "memo.txt").write_text("Series B memo")
+    configurable.post(
+        "/api/sources",
+        json={"id": "nfs", "kind": "local_folder", "config": {"root": str(root)}},
+    )
+    configurable.post("/api/sources/nfs/sync")
+
+    refused = configurable.delete("/api/sources/nfs")
+    assert refused.status_code == 409
+    assert "purge=true" in refused.text
+
+    purged = configurable.delete("/api/sources/nfs?purge=true").json()
+    assert purged["tombstoned_documents"] == 1
+
+
+def test_changing_a_source_kind_is_refused(configurable):
+    response = configurable.patch(
+        "/api/sources/sharepoint-x", json={"kind": "webdav", "config": {}}
+    )
+    assert response.status_code == 422
+    assert "cannot change kind" in response.text

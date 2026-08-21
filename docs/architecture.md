@@ -109,6 +109,7 @@ only from those listed:
 |---|---|---|
 | `events` | *nothing* | everything |
 | `credentials` | *nothing* | the registry, documents |
+| `secrets` | *nothing* | the registry — a leaked dump must not leak credentials |
 | `connectors/` | `events`, `credentials` | **the registry** |
 | `registry/` | `events` | identity, processing, connectors |
 | `identity` | `events`, `registry` | **connectors**, processing |

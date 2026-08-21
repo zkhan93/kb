@@ -20,6 +20,14 @@ ALLOWED: dict[str, set[str]] = {
     # Credential references. A leaf utility: it resolves and redacts secrets
     # and must not know what a document is.
     "credentials": set(),
+    # The managed secret store. Also a leaf, and deliberately outside the
+    # registry: a leaked database dump must not be a leaked credential.
+    "secrets": set(),
+    # A managed secret store. A leaf on purpose: it depends on nothing, so
+    # nothing in the platform can reach a credential by accident. Note it is
+    # NOT importable from connectors — a connector receives a resolved value or
+    # a store handed to it, and never goes looking for secrets itself.
+    "secrets": set(),
     # Layer 1. Knows the outside world and the vocabulary — nothing else.
     # Critically: no knowledge of the registry, so a new provider stays cheap.
     # Connectors resolve their own credential references at point of use —
@@ -37,10 +45,12 @@ ALLOWED: dict[str, set[str]] = {
     # never on a concrete connector.
     "sync": {"events", "registry", "identity", "processing", "connectors.base"},
     # Surfaces. Drive the orchestrator; never reach past it into identity.
-    "api": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
-    "mcp": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
+    "api": {"events", "registry", "sync", "processing", "retrieval", "credentials",
+            "secrets", "connectors.factory"},
+    "mcp": {"events", "registry", "sync", "processing", "retrieval", "credentials",
+            "secrets", "connectors.factory"},
     "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors",
-            "api", "credentials"},
+            "api", "credentials", "secrets"},
 }
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"
@@ -64,8 +74,11 @@ def test_no_component_reaches_sideways_or_upward():
             "here and to docs/architecture.md, or it has no defined place in "
             "the architecture"
         )
-        for match in re.finditer(r"^from kb\.([\w.]+) import", path.read_text(), re.M):
-            target = match.group(1)
+        text = path.read_text()
+        # Both forms, or `import kb.a.b as c` becomes a silent way round the rule.
+        targets = [m.group(1) for m in re.finditer(r"^from kb\.([\w.]+) import", text, re.M)]
+        targets += [m.group(1) for m in re.finditer(r"^import kb\.([\w.]+)", text, re.M)]
+        for target in targets:
             if target.split(".")[0] == comp:
                 continue
             if target.split(".")[0] in allowed:
