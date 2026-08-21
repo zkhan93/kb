@@ -189,3 +189,22 @@ def test_duplicate_reuses_processing(env):
     result = report.processed[new_doc_id]
     assert result.computed == []
     assert result.reused == ["extract_text", "summary"]
+
+
+def test_repeated_syncs_do_not_accumulate_event_log_noise(env):
+    """The event log records history, not sync activity.
+
+    A scan-based source re-lists every file on every pass. If each pass wrote
+    an Unchanged row per document, the log would grow without bound and the
+    events that matter would be unfindable.
+    """
+    env.write("a.txt", "content")
+    doc_id = env.sync().of_type(EventType.CREATED)[0].document_id
+
+    for _ in range(5):
+        report = env.sync()
+        assert report.counts == {EventType.UNCHANGED.value: 1}, "still reported"
+
+    r = env.registry()
+    logged = [e.event_type for e in r.events_for(doc_id)]
+    assert logged == [EventType.CREATED.value], f"log should hold only history, got {logged}"

@@ -113,7 +113,12 @@ class IdentityEngine:
             events.append(self._delete(doc))
 
         for ev in events:
-            self.r.log(ev)
+            # UNCHANGED is a fact about this sync pass, not about the document.
+            # Persisting one per untouched document per pass grows the log by
+            # (documents x passes) and buries the events that carry meaning.
+            # It is still returned, so the report can say "nothing to do".
+            if ev.type is not EventType.UNCHANGED:
+                self.r.log(ev)
         return events
 
     # -- phase 1 ----------------------------------------------------------

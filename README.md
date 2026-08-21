@@ -46,7 +46,9 @@ src/kb/
                          / folders / connector state / event log
     store.py             registry data access
   processing.py          processor plugin DAG, cached by content hash
+  credentials.py         credential references — pointers, never secrets
   sync.py                orchestrator — the only place the layers meet
+  api/                   read-only inspector: configuration + tracking views
   cli.py
 ```
 
@@ -72,6 +74,27 @@ Drive a real directory tree:
 ```
 
 Rename, move, or edit files and sync again — identity survives.
+
+## Inspect it
+
+```bash
+.venv/bin/python -m kb.cli demo /tmp/kb-demo && .venv/bin/python -m kb.cli serve
+```
+
+A read-only inspector on http://127.0.0.1:8420 answering two questions: what is
+configured, and what is being tracked. Sources show their capability tier, which
+credentials they reference and whether those resolve, and cursor state. The
+register lists every document with its version, path, and artifact counts;
+opening one shows its whole life — every path it has held, every content
+version, and the derived intelligence, all hanging off one `document_id`.
+
+Secrets are never shown. Source config holds *references*
+(`client_secret_ref: "env:KB_..."`); the inspector reports whether each resolves
+and flags any secret stored inline as a misconfiguration.
+
+Set `KB_API_TOKEN` to require a bearer token. Binding to anything other than
+localhost without it is refused — the inspector serves summaries and extracted
+text, which are as sensitive as the documents themselves.
 
 ## Adding a provider
 
@@ -100,6 +123,8 @@ pairing when they do not.
 
 ## Next
 
+- Vector store and PageIndex plugins (they appear in the pipeline view on
+  registration)
 - Dropbox connector (tier 1; the primary corpus)
 - SharePoint / Graph connector
 - Real extraction (Docling, Tika, OCR) and LLM enrichment behind the existing

@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kb · register</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#eaedf2; --surface:#fbfcfd; --surface-2:#f2f4f8;
+  --ink:#141922; --mid:#5b6675; --faint:#8b96a6; --rule:#d2d8e2; --rule-soft:#e2e7ee;
+  --identity:#3a4ba3;
+  --cost-free:#96631a;      /* bookkeeping: rename, move, unchanged */
+  --cost-work:#3a4ba3;      /* reprocessing: create, content change */
+  --cost-gone:#9d3f56;      /* tombstone */
+  --cost-reuse:#166b60;     /* restore, duplicate linked */
+  --ok:#166b60; --warn:#96631a; --bad:#9d3f56;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --cond:"IBM Plex Sans Condensed","IBM Plex Sans",system-ui,sans-serif;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+  --shadow:0 1px 2px rgba(20,25,34,.06),0 8px 24px rgba(20,25,34,.06);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme=light]){
+    --paper:#0e1218; --surface:#151a22; --surface-2:#1b212b;
+    --ink:#e3e8f0; --mid:#8a95a6; --faint:#66717f; --rule:#242c38; --rule-soft:#1e252f;
+    --identity:#8496ee;
+    --cost-free:#d59a3f; --cost-work:#8496ee; --cost-gone:#dd7b90; --cost-reuse:#4fb8a7;
+    --ok:#4fb8a7; --warn:#d59a3f; --bad:#dd7b90;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
+  }
+}
+:root[data-theme=dark]{
+  --paper:#0e1218; --surface:#151a22; --surface-2:#1b212b;
+  --ink:#e3e8f0; --mid:#8a95a6; --faint:#66717f; --rule:#242c38; --rule-soft:#1e252f;
+  --identity:#8496ee;
+  --cost-free:#d59a3f; --cost-work:#8496ee; --cost-gone:#dd7b90; --cost-reuse:#4fb8a7;
+  --ok:#4fb8a7; --warn:#d59a3f; --bad:#dd7b90;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--identity);outline-offset:2px;border-radius:2px}
+
+/* ---------- structure ---------- */
+.masthead{border-bottom:1px solid var(--rule);background:var(--surface);position:sticky;top:0;z-index:20}
+.masthead-in{max-width:1680px;margin:0 auto;padding:14px 22px;display:flex;align-items:baseline;gap:18px;flex-wrap:wrap}
+.wordmark{font-family:var(--mono);font-weight:600;font-size:15px;letter-spacing:-.02em}
+.wordmark span{color:var(--identity)}
+.tagline{font-family:var(--cond);font-size:12px;font-weight:500;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
+.masthead-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+
+.ledger{max-width:1680px;margin:0 auto;padding:18px 22px 64px}
+
+/* ---------- stat strip ---------- */
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:1px;background:var(--rule-soft);border:1px solid var(--rule);border-radius:3px;overflow:hidden;margin-bottom:22px}
+.stat{background:var(--surface);padding:11px 13px}
+.stat-k{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);display:block;margin-bottom:3px}
+.stat-v{font-family:var(--mono);font-size:20px;font-weight:500;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.stat-n{font-family:var(--mono);font-size:10.5px;color:var(--faint);display:block}
+.stat.is-accent .stat-v{color:var(--identity)}
+
+/* ---------- panes ---------- */
+.cols{display:grid;grid-template-columns:minmax(300px,352px) 1fr;gap:20px;align-items:start}
+@media (max-width:1080px){.cols{grid-template-columns:1fr}}
+.pane{background:var(--surface);border:1px solid var(--rule);border-radius:3px;overflow:hidden}
+.pane + .pane{margin-top:20px}
+.pane-hd{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--rule-soft);background:var(--surface-2)}
+.pane-ttl{font-family:var(--cond);font-size:11.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+.pane-sub{font-family:var(--mono);font-size:11px;color:var(--faint);margin-left:auto}
+
+/* ---------- source cards ---------- */
+.src{border-bottom:1px solid var(--rule-soft);padding:13px 14px}
+.src:last-child{border-bottom:0}
+.src-top{display:flex;align-items:baseline;gap:8px}
+.src-id{font-family:var(--mono);font-size:13px;font-weight:600}
+.src-kind{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.tier{margin-left:auto;font-family:var(--mono);font-size:10px;font-weight:600;padding:1.5px 6px;border:1px solid currentColor;border-radius:2px;white-space:nowrap}
+.tier-1{color:var(--ok)} .tier-2{color:var(--warn)} .tier-3{color:var(--mid)}
+
+.caps{display:flex;gap:5px;flex-wrap:wrap;margin:9px 0 2px}
+.cap{font-family:var(--mono);font-size:10px;padding:1.5px 5px;border-radius:2px;border:1px solid var(--rule);color:var(--faint)}
+.cap.on{color:var(--ok);border-color:currentColor}
+
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-top:10px}
+.kv dt{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding-top:1px}
+.kv dd{margin:0;font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere;min-width:0}
+
+.cred{display:flex;align-items:baseline;gap:7px;margin-top:6px;font-family:var(--mono);font-size:11.5px;flex-wrap:wrap;overflow-wrap:anywhere}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--bad)}
+.dot.on{background:var(--ok)}
+.cred-key{color:var(--faint)}
+details.cfg{margin-top:10px;border-top:1px solid var(--rule-soft);padding-top:8px}
+details.cfg summary{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);cursor:pointer;list-style:none}
+details.cfg summary::-webkit-details-marker{display:none}
+details.cfg summary::before{content:"+ ";font-family:var(--mono)}
+details.cfg[open] summary::before{content:"\2212 ";font-family:var(--mono)}
+details.cfg summary:hover{color:var(--identity)}
+details.cfg .kv{margin-top:8px}
+.vitals{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;margin-top:9px}
+.vitals dt{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint)}
+.vitals dd{margin:0;font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere;min-width:0}
+.stale{color:var(--warn)}
+.notice{margin-top:9px;padding:7px 9px;border-left:2px solid var(--bad);background:color-mix(in srgb,var(--bad) 8%,transparent);font-size:12px}
+
+/* ---------- register table ---------- */
+.filters{display:flex;gap:7px;padding:9px 14px;border-bottom:1px solid var(--rule-soft);flex-wrap:wrap;align-items:center}
+input[type=search],select,button{font-family:var(--mono);font-size:12px;color:var(--ink);background:var(--surface);border:1px solid var(--rule);border-radius:2px;padding:4.5px 8px}
+input[type=search]{flex:1;min-width:150px}
+button{cursor:pointer}
+button:hover{border-color:var(--identity)}
+
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12px}
+thead th{font-family:var(--cond);font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);white-space:nowrap;background:var(--surface)}
+tbody td{padding:7px 10px;border-bottom:1px solid var(--rule-soft);vertical-align:baseline;white-space:nowrap}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--surface-2)}
+tbody tr.sel{background:color-mix(in srgb,var(--identity) 9%,transparent)}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.docid{color:var(--identity);font-weight:600}
+.pathcell{white-space:nowrap;max-width:520px;overflow:hidden;text-overflow:ellipsis}
+.dir{color:var(--faint)}
+.gone{text-decoration:line-through;text-decoration-color:var(--cost-gone);color:var(--mid)}
+
+.chip{font-family:var(--mono);font-size:10px;font-weight:600;padding:1.5px 5px;border-radius:2px;border:1px solid currentColor;white-space:nowrap}
+.c-work{color:var(--cost-work)} .c-free{color:var(--cost-free)}
+.c-gone{color:var(--cost-gone)} .c-reuse{color:var(--cost-reuse)}
+
+.legend{display:flex;gap:14px;flex-wrap:wrap;padding:9px 14px;border-top:1px solid var(--rule-soft);background:var(--surface-2);font-family:var(--mono);font-size:10.5px;color:var(--mid)}
+.legend b{font-weight:600}
+.swatch{display:inline-block;width:8px;height:8px;border-radius:1px;margin-right:5px;vertical-align:baseline}
+
+.empty{padding:34px 16px;text-align:center;color:var(--mid)}
+.empty code{font-family:var(--mono);background:var(--surface-2);border:1px solid var(--rule);border-radius:2px;padding:2px 6px;font-size:12px}
+
+/* ---------- detail drawer ---------- */
+.scrim{position:fixed;inset:0;background:rgba(10,13,18,.42);opacity:0;pointer-events:none;transition:opacity .16s;z-index:40}
+.scrim.open{opacity:1;pointer-events:auto}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(660px,100%);background:var(--surface);border-left:1px solid var(--rule);box-shadow:var(--shadow);transform:translateX(100%);transition:transform .2s cubic-bezier(.32,.72,0,1);z-index:41;display:flex;flex-direction:column}
+.drawer.open{transform:none}
+@media (prefers-reduced-motion:reduce){.drawer,.scrim{transition:none}}
+.drawer-hd{padding:14px 18px;border-bottom:1px solid var(--rule);display:flex;align-items:flex-start;gap:12px}
+.drawer-body{overflow-y:auto;padding:0 18px 40px}
+.close{background:none;border:1px solid var(--rule);width:26px;height:26px;line-height:1;flex:none}
+
+.sect{margin-top:22px}
+.sect-h{font-family:var(--cond);font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);padding-bottom:6px;border-bottom:1px solid var(--rule-soft);margin-bottom:11px}
+
+/* the identity spine — one document_id persisting while everything under it churns */
+.spine{position:relative;padding-left:26px}
+.spine::before{content:"";position:absolute;left:5px;top:4px;bottom:4px;width:2px;background:var(--identity);border-radius:1px}
+.node{position:relative;padding:0 0 15px}
+.node::before{content:"";position:absolute;left:-25px;top:5px;width:10px;height:10px;border-radius:50%;background:var(--surface);border:2px solid var(--cost-free)}
+.node.n-work::before{border-color:var(--cost-work)}
+.node.n-gone::before{border-color:var(--cost-gone)}
+.node.n-reuse::before{border-color:var(--cost-reuse)}
+.node-top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.node-when{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-left:auto}
+.node-body{font-family:var(--mono);font-size:11.5px;color:var(--mid);margin-top:2px;overflow-wrap:anywhere}
+.arrow{color:var(--faint)}
+
+.rows{font-family:var(--mono);font-size:11.5px;width:100%;border-collapse:collapse}
+.rows td{padding:5px 8px 5px 0;border-bottom:1px solid var(--rule-soft);vertical-align:baseline}
+.rows tr:last-child td{border-bottom:0}
+.cur{color:var(--identity);font-weight:600}
+.hash{color:var(--faint)}
+.art{border:1px solid var(--rule);border-radius:2px;padding:9px 11px;margin-bottom:8px}
+.art-top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.art-name{font-family:var(--mono);font-size:12px;font-weight:600}
+.art-proc{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+pre{font-family:var(--mono);font-size:11px;background:var(--surface-2);border:1px solid var(--rule-soft);border-radius:2px;padding:8px 10px;margin:0;overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:var(--mid)}
+
+/* ---------- processors ---------- */
+.procs{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:1px;background:var(--rule-soft)}
+.proc{padding:11px 14px;background:var(--surface)}
+.proc-top{display:flex;align-items:baseline;gap:8px}
+.proc-name{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.proc-ver{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.proc-cov{margin-left:auto;font-family:var(--mono);font-size:11px;font-variant-numeric:tabular-nums;color:var(--mid)}
+.bar{height:3px;background:var(--rule-soft);border-radius:2px;margin-top:7px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--identity);border-radius:2px}
+.proc-req{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:5px}
+.proc.off .proc-name{color:var(--mid)}
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead-in">
+    <div class="wordmark">kb<span>/</span>register</div>
+    <div class="tagline">Document identity across providers</div>
+    <div class="masthead-actions">
+      <button id="theme" title="Switch between light and dark">Theme</button>
+      <button id="refresh">Refresh</button>
+    </div>
+  </div>
+</header>
+
+<main class="ledger">
+  <div class="strip" id="strip"></div>
+
+  <div class="cols">
+    <div>
+      <section class="pane">
+        <div class="pane-hd"><span class="pane-ttl">Connected sources</span><span class="pane-sub" id="src-count"></span></div>
+        <div id="sources"></div>
+      </section>
+    </div>
+
+    <div>
+    <section class="pane">
+      <div class="pane-hd"><span class="pane-ttl">Processing pipeline</span><span class="pane-sub" id="proc-sub"></span></div>
+      <div class="procs" id="processors"></div>
+    </section>
+
+    <section class="pane">
+      <div class="pane-hd">
+        <span class="pane-ttl">Tracked documents</span>
+        <span class="pane-sub" id="doc-count"></span>
+      </div>
+      <div class="filters">
+        <input type="search" id="q" placeholder="Filter by path" aria-label="Filter by path">
+        <select id="f-source" aria-label="Source"><option value="">All sources</option></select>
+        <select id="f-status" aria-label="State">
+          <option value="">Active and tombstoned</option>
+          <option value="active">Active only</option>
+          <option value="deleted">Tombstoned only</option>
+        </select>
+      </div>
+      <div class="scroll"><table>
+        <thead><tr>
+          <th>Document</th><th>Current path</th><th>Source</th>
+          <th class="num">Ver</th><th class="num">Paths</th><th class="num">Artifacts</th>
+          <th>State</th><th>Last seen</th>
+        </tr></thead>
+        <tbody id="docs"></tbody>
+      </table></div>
+      <div class="legend">
+        <span><b>Event colour shows cost.</b></span>
+        <span><i class="swatch" style="background:var(--cost-work)"></i>Content changed — processors ran</span>
+        <span><i class="swatch" style="background:var(--cost-free)"></i>Renamed or moved — bookkeeping only</span>
+        <span><i class="swatch" style="background:var(--cost-reuse)"></i>Restored or deduplicated — work reused</span>
+        <span><i class="swatch" style="background:var(--cost-gone)"></i>Tombstoned — intelligence retained</span>
+      </div>
+    </section>
+    </div>
+  </div>
+</main>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-label="Document detail" tabindex="-1">
+  <div class="drawer-hd" id="drawer-hd"></div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<script>
+const $ = s => document.querySelector(s);
+const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x !== undefined) n.textContent = x; return n; };
+
+/* Cost classification. This is the system's central distinction made visible:
+   only content changes are expensive; renames and moves are bookkeeping. */
+const COST = {
+  DocumentCreated:'work', DocumentContentChanged:'work',
+  DocumentRenamed:'free', DocumentMoved:'free', DocumentUnchanged:'free',
+  DocumentRestored:'reuse', DocumentDuplicateLinked:'reuse',
+  DocumentDeleted:'gone',
+};
+const LABEL = {
+  DocumentCreated:'Created', DocumentContentChanged:'Content changed',
+  DocumentRenamed:'Renamed', DocumentMoved:'Moved', DocumentUnchanged:'Unchanged',
+  DocumentRestored:'Restored', DocumentDuplicateLinked:'Deduplicated',
+  DocumentDeleted:'Tombstoned',
+};
+
+const api = async p => {
+  const r = await fetch('/api' + p);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+};
+const bytes = n => {
+  if (n === null || n === undefined) return '—';
+  const u = ['B','KB','MB','GB','TB']; let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i ? v.toFixed(1) : v) + ' ' + u[i];
+};
+const ago = iso => {
+  if (!iso) return '—';
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+};
+const splitPath = p => {
+  if (!p) return ['', ''];
+  const i = p.lastIndexOf('/');
+  return i < 0 ? ['', p] : [p.slice(0, i + 1), p.slice(i + 1)];
+};
+
+let state = { docs: [], sources: [], selected: null };
+
+/* ---------- overview ---------- */
+async function renderStrip() {
+  const o = await api('/overview');
+  const cells = [
+    ['Sources', o.sources, ''],
+    ['Documents', o.documents_active, 'tracked now'],
+    ['Tombstoned', o.documents_tombstoned, 'history kept'],
+    ['Versions', o.versions, 'content states'],
+    ['Unique content', o.content_objects, bytes(o.content_bytes)],
+    ['Reused content', o.content_reuse, 'processing skipped', true],
+    ['Artifacts', o.artifacts, 'derived'],
+    ['Events', o.events, 'in the log'],
+  ];
+  $('#strip').replaceChildren(...cells.map(([k, v, note, accent]) => {
+    const d = el('div', 'stat' + (accent ? ' is-accent' : ''));
+    d.append(el('span', 'stat-k', k), el('div', 'stat-v', String(v ?? 0)));
+    if (note) d.append(el('span', 'stat-n', note));
+    return d;
+  }));
+}
+
+/* ---------- sources: the configuration inspector ---------- */
+function sourceCard(s) {
+  const card = el('div', 'src');
+
+  const top = el('div', 'src-top');
+  top.append(el('span', 'src-id', s.id), el('span', 'src-kind', s.kind));
+  const tier = el('span', 'tier tier-' + (s.tier ?? 3), 'Tier ' + (s.tier ?? '?'));
+  tier.title = 'Tier 1: stable ids, change feed, and free content hashes. Tier 3: none of those.';
+  top.append(tier);
+  card.append(top);
+
+  const caps = el('div', 'caps');
+  [['stable_object_id','stable ids'],['change_feed','change feed'],
+   ['hash_without_download','free hash'],['permissions','permissions']]
+    .forEach(([k, label]) => {
+      const on = !!(s.capabilities || {})[k];
+      const c = el('span', 'cap' + (on ? ' on' : ''), label);
+      c.title = on ? 'Provided by this connector' : 'Not available — the engine compensates';
+      caps.append(c);
+    });
+  card.append(caps);
+
+  // Operational state first: an operator scans for what is wrong, then
+  // expands the one source they need to inspect.
+  const vit = el('dl', 'vitals');
+  const vrow = (k, v, cls) => { vit.append(el('dt', null, k), el('dd', cls, v)); };
+  vrow('last sync', s.last_synced_at ? ago(s.last_synced_at) : 'never',
+       s.last_synced_at ? null : 'stale');
+  vrow('cursor', s.has_cursor
+    ? (Object.keys(s.cursor).join(', ') || 'held')
+    : 'none — next sync is a full crawl');
+  vrow('tracking', `${s.documents_active} active · ${s.documents_tombstoned} tombstoned`);
+  card.append(vit);
+
+  (s.credentials || []).forEach(c => {
+    const r = el('div', 'cred');
+    r.append(el('i', 'dot' + (c.present ? ' on' : '')));
+    r.append(el('span', 'cred-key', c.key.replace(/_ref$/, '') + ':'));
+    r.append(el('span', null, c.ref));
+    r.append(el('span', 'cred-key', c.present ? 'resolves' : 'not set'));
+    r.title = c.present
+      ? 'The referenced secret is available to this process. Its value is never stored or shown.'
+      : 'This source references a secret that is not present, so sync will fail.';
+    card.append(r);
+  });
+
+  const cfg = s.config || {};
+  const settings = Object.entries(cfg).filter(([k]) => !/_ref$/.test(k));
+  if (settings.length) {
+    const d = el('details', 'cfg');
+    d.append(el('summary', null, 'Connection settings'));
+    const dl = el('dl', 'kv');
+    settings.forEach(([k, v]) => {
+      dl.append(el('dt', null, k.replace(/_/g, ' ')));
+      dl.append(el('dd', null, Array.isArray(v) ? v.join(', ') : String(v)));
+    });
+    d.append(dl);
+    card.append(d);
+  }
+
+  if ((s.inline_secrets || []).length) {
+    card.append(el('div', 'notice',
+      'Secret stored inline in config: ' + s.inline_secrets.join(', ') +
+      '. Move it to a reference such as env:KB_SECRET so it stays out of the database and backups.'));
+  }
+  return card;
+}
+
+async function renderSources() {
+  const { sources } = await api('/sources');
+  state.sources = sources;
+  $('#src-count').textContent = sources.length ? sources.length + ' configured' : '';
+  const host = $('#sources');
+  if (!sources.length) {
+    const e = el('div', 'empty');
+    e.append(document.createTextNode('No sources configured. Add one with '));
+    e.append(el('code', null, 'kb sync <path> --source-id <name>'));
+    e.append(document.createTextNode('.'));
+    host.replaceChildren(e);
+    return;
+  }
+  host.replaceChildren(...sources.map(sourceCard));
+
+  const sel = $('#f-source');
+  const keep = sel.value;
+  sel.replaceChildren(el('option', null, 'All sources'));
+  sel.firstChild.value = '';
+  sources.forEach(s => { const o = el('option', null, s.id); o.value = s.id; sel.append(o); });
+  sel.value = keep;
+}
+
+/* ---------- processors: where plugins will appear ---------- */
+async function renderProcessors() {
+  const { processors, content_objects } = await api('/processors');
+  $('#proc-sub').textContent = content_objects ? content_objects + ' content objects' : '';
+  const host = $('#processors');
+  if (!processors.length) { host.replaceChildren(el('div', 'empty', 'No processors registered.')); return; }
+  host.replaceChildren(...processors.map(p => {
+    const d = el('div', 'proc' + (p.registered ? '' : ' off'));
+    const top = el('div', 'proc-top');
+    top.append(el('span', 'proc-name', p.name), el('span', 'proc-ver', p.version));
+    const pct = p.total ? Math.round(100 * p.covered / p.total) : 0;
+    top.append(el('span', 'proc-cov', `${p.covered}/${p.total}`));
+    d.append(top);
+    const bar = el('div', 'bar'); const fill = el('i');
+    fill.style.width = pct + '%'; bar.append(fill); d.append(bar);
+    d.append(el('div', 'proc-req',
+      p.registered
+        ? (p.requires.length ? 'needs ' + p.requires.join(', ') : 'runs on raw content')
+        : 'not registered — artifacts remain from a previous build'));
+    return d;
+  }));
+}
+
+/* ---------- the register ---------- */
+async function renderDocs() {
+  const p = new URLSearchParams();
+  if ($('#f-source').value) p.set('source', $('#f-source').value);
+  if ($('#f-status').value) p.set('status', $('#f-status').value);
+  if ($('#q').value.trim()) p.set('q', $('#q').value.trim());
+  const { documents, matched } = await api('/documents?' + p);
+  state.docs = documents;
+  $('#doc-count').textContent = matched + (matched === 1 ? ' document' : ' documents');
+
+  const body = $('#docs');
+  if (!documents.length) {
+    const tr = el('tr'), td = el('td');
+    td.colSpan = 8;
+    const e = el('div', 'empty');
+    e.append(document.createTextNode('Nothing tracked yet. Run '));
+    e.append(el('code', null, 'kb sync <path> --source-id <name>'));
+    e.append(document.createTextNode(' and refresh.'));
+    td.append(e); tr.append(td); body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(...documents.map(d => {
+    const tr = el('tr');
+    tr.tabIndex = 0;
+    tr.dataset.id = d.document_id;
+    if (state.selected === d.document_id) tr.classList.add('sel');
+
+    tr.append(el('td', 'docid', d.document_id.slice(0, 8)));
+
+    const [dir, base] = splitPath(d.path);
+    const pt = el('td', 'pathcell' + (d.status === 'deleted' ? ' gone' : ''));
+    pt.title = d.path;
+    pt.append(el('span', 'dir', dir), document.createTextNode(base));
+    tr.append(pt);
+
+    tr.append(el('td', null, d.source_id));
+    tr.append(el('td', 'num', String(d.versions)));
+    tr.append(el('td', 'num', String(d.locations)));
+    tr.append(el('td', 'num', String(d.artifacts)));
+
+    const st = el('td');
+    st.append(el('span', 'chip ' + (d.status === 'deleted' ? 'c-gone' : 'c-reuse'),
+      d.status === 'deleted' ? 'tombstoned' : 'active'));
+    tr.append(st);
+
+    const seen = el('td', null, ago(d.last_seen_at));
+    seen.title = d.last_seen_at || '';
+    tr.append(seen);
+
+    tr.addEventListener('click', () => openDoc(d.document_id));
+    tr.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDoc(d.document_id); } });
+    return tr;
+  }));
+}
+
+/* ---------- detail: the identity spine ---------- */
+async function openDoc(id) {
+  state.selected = id;
+  document.querySelectorAll('#docs tr').forEach(tr => tr.classList.toggle('sel', tr.dataset.id === id));
+  const d = await api('/documents/' + id);
+
+  const hd = $('#drawer-hd');
+  const left = el('div');
+  const [dir, base] = splitPath(d.path);
+  const title = el('div', 'art-name');
+  title.append(el('span', 'dir', dir), document.createTextNode(base || '(no current path)'));
+  left.append(title);
+  const meta = el('div', 'proc-ver');
+  meta.textContent = `${d.document_id} · ${d.source_id}` + (d.source_object_id ? ` · ${d.source_object_id}` : ' · no provider id');
+  left.append(meta);
+  const x = el('button', 'close', '×');
+  x.setAttribute('aria-label', 'Close detail');
+  x.addEventListener('click', closeDoc);
+  hd.replaceChildren(left, x);
+
+  const body = $('#drawer-body');
+  body.replaceChildren();
+
+  // Identity: one id, persisting through every change below it.
+  const idSect = el('div', 'sect');
+  idSect.append(el('div', 'sect-h', 'Identity'));
+  const idl = el('dl', 'kv');
+  const irow = (k, v) => idl.append(el('dt', null, k), el('dd', null, v));
+  irow('state', d.status === 'deleted' ? 'tombstoned — record and intelligence retained' : 'active');
+  irow('first seen', d.first_seen_at ? new Date(d.first_seen_at).toLocaleString() : '—');
+  irow('last seen', d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : '—');
+  if (d.deleted_at) irow('deleted', new Date(d.deleted_at).toLocaleString());
+  irow('paths held', String(d.locations.length));
+  irow('content states', String(d.versions.length));
+  idSect.append(idl);
+  body.append(idSect);
+
+  // The signature: one spine, every event hanging off it, coloured by cost.
+  const ev = el('div', 'sect');
+  ev.append(el('div', 'sect-h', 'What happened to this document'));
+  const spine = el('div', 'spine');
+  d.events.slice().reverse().forEach(e => {
+    const cost = COST[e.event_type] || 'free';
+    const n = el('div', 'node n-' + cost);
+    const top = el('div', 'node-top');
+    top.append(el('span', 'chip c-' + cost, LABEL[e.event_type] || e.event_type));
+    const when = el('span', 'node-when', ago(e.occurred_at));
+    when.title = e.occurred_at || '';
+    top.append(when);
+    n.append(top);
+
+    const line = el('div', 'node-body');
+    if (e.previous_path && e.path) {
+      line.append(document.createTextNode(e.previous_path));
+      line.append(el('span', 'arrow', '  →  '));
+      line.append(document.createTextNode(e.path));
+    } else {
+      line.textContent = e.path || e.previous_path || '';
+    }
+    n.append(line);
+
+    const why = e.detail && (e.detail.cause || (e.detail.tombstone ? 'source object disappeared' : null)
+      || (e.detail.processing === 'reusable' ? 'identical content already processed' : null));
+    if (why) n.append(el('div', 'proc-req', why));
+    spine.append(n);
+  });
+  ev.append(spine);
+  body.append(ev);
+
+  // Locations, as history.
+  const loc = el('div', 'sect');
+  loc.append(el('div', 'sect-h', 'Every path it has had'));
+  const lt = el('table', 'rows');
+  d.locations.forEach(l => {
+    const tr = el('tr');
+    tr.append(el('td', l.is_current ? 'cur' : null, l.path));
+    tr.append(el('td', 'hash', l.is_current ? 'current' :
+      `until ${l.valid_to ? new Date(l.valid_to).toLocaleString() : ''}`));
+    lt.append(tr);
+  });
+  loc.append(lt);
+  body.append(loc);
+
+  // Versions.
+  const ver = el('div', 'sect');
+  ver.append(el('div', 'sect-h', 'Content versions'));
+  const vt = el('table', 'rows');
+  d.versions.forEach(v => {
+    const tr = el('tr');
+    tr.append(el('td', v.is_current ? 'cur' : null, 'v' + v.sequence));
+    tr.append(el('td', 'hash', v.content_hash.slice(0, 16)));
+    tr.append(el('td', null, bytes(v.size)));
+    tr.append(el('td', 'hash', v.is_current ? 'current' : ''));
+    vt.append(tr);
+  });
+  ver.append(vt);
+  body.append(ver);
+
+  // Artifacts — reached through the content hash, not the document.
+  const art = el('div', 'sect');
+  art.append(el('div', 'sect-h', `Derived intelligence (${d.artifacts.length})`));
+  if (!d.artifacts.length) {
+    art.append(el('div', 'proc-req', 'Nothing derived yet.'));
+  } else {
+    d.artifacts.forEach(a => {
+      const box = el('div', 'art');
+      const top = el('div', 'art-top');
+      top.append(el('span', 'art-name', a.artifact_type));
+      top.append(el('span', 'art-proc', `${a.processor}@${a.processor_version}`));
+      top.append(el('span', 'art-proc', 'keyed on ' + a.content_hash.slice(0, 12)));
+      box.append(top);
+      box.append(el('pre', null, JSON.stringify(a.data, null, 2)));
+      art.append(box);
+    });
+  }
+  body.append(art);
+
+  $('#drawer').classList.add('open');
+  $('#scrim').classList.add('open');
+  $('#drawer').focus();
+}
+function closeDoc() {
+  $('#drawer').classList.remove('open');
+  $('#scrim').classList.remove('open');
+  state.selected = null;
+  document.querySelectorAll('#docs tr').forEach(tr => tr.classList.remove('sel'));
+}
+
+/* ---------- wiring ---------- */
+async function refresh() {
+  try {
+    await Promise.all([renderStrip(), renderSources(), renderProcessors()]);
+    await renderDocs();
+  } catch (e) {
+    $('#strip').replaceChildren(el('div', 'stat', 'Cannot reach the API: ' + e.message));
+  }
+}
+$('#refresh').addEventListener('click', refresh);
+$('#scrim').addEventListener('click', closeDoc);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDoc(); });
+let t; $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(renderDocs, 160); });
+$('#f-source').addEventListener('change', renderDocs);
+$('#f-status').addEventListener('change', renderDocs);
+$('#theme').addEventListener('click', () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'dark' ? 'light' : cur === 'light' ? 'dark'
+    : (matchMedia('(prefers-color-scheme:dark)').matches ? 'light' : 'dark');
+  document.documentElement.setAttribute('data-theme', next);
+});
+refresh();
+</script>
+</body>
+</html>

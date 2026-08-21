@@ -108,14 +108,15 @@ only from those listed:
 | Component | May import | Deliberately cannot see |
 |---|---|---|
 | `events` | *nothing* | everything |
+| `credentials` | *nothing* | the registry, documents |
 | `connectors/` | `events` | **the registry** |
 | `registry/` | `events` | identity, processing, connectors |
 | `identity` | `events`, `registry` | **connectors**, processing |
 | `processing` | `events`, `registry` | connectors, identity |
 | `retrieval/` | `events`, `registry` | connectors, identity |
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
-| `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval` | identity, connectors |
-| `cli` | as `api`, plus `connectors` | identity |
+| `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials` | identity, connectors |
+| `cli` | as `api`, plus `connectors`, `api` | identity |
 
 Enforced by [`tests/test_layering.py`](../tests/test_layering.py), which fails
 the build on violation. Two rules there deserve their reasoning stated:
@@ -373,6 +374,28 @@ spine has no idea it exists.
 
 ### 4.8 Surfaces
 
+**The inspector** (`api/`) is the first one built, and deliberately so: before
+adding retrieval or plugins, an operator needs to see what the platform thinks
+is true. It answers two questions — *what is configured?* and *what is being
+tracked?* — and is **read-only by construction**, not by convention. Every route
+is a GET; there is no write path to disable.
+
+Three properties worth stating:
+
+- **It never returns a secret.** Source config stores credential *references*
+  (`client_secret_ref: "env:KB_..."`), and the inspector reports the reference
+  and whether it resolves — never the value. A secret pasted inline is redacted
+  *and* reported as a misconfiguration, because a secret in a config row is in
+  the database and in every backup.
+- **Colour encodes cost.** The register renders events by expense: amber for
+  renames and moves (bookkeeping), indigo for content changes (processors ran),
+  teal for restores and deduplication (work reused), rose for tombstones. The
+  table therefore teaches P3 rather than merely listing rows.
+- **`/api/processors` is the plugin seam.** Registered processors report their
+  dependencies and their coverage over the corpus, so a vector-store or
+  PageIndex plugin becomes observable the moment it registers — including
+  artifacts left behind by a processor that is no longer registered.
+
 REST/OpenAPI is the contract; MCP is a thin adapter over the **same service
 layer**, not a parallel implementation. FastAPI emits the OpenAPI spec that
 Open WebUI's tool-server integration consumes, and MCP is a small adapter on
@@ -514,6 +537,7 @@ no infrastructure at all, which is why the core is testable in 0.4 seconds.
 | an intelligence step | one `Processor` class | the framework |
 | a retrieval strategy | `retrieval/` | the registry schema |
 | a surface (REST, MCP, UI) | an adapter over `sync` + `registry` | identity, connectors |
+| a credential backend | `credentials.py` (`CredentialRef.resolve`) | anything that stores one |
 
 If a change requires touching more than its column, either the change is
 genuinely architectural or a boundary is wrong. Both are worth stopping for.

@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import os
+
 from kb.connectors.local_folder import LocalFolderConnector
 from kb.registry.models import Document, DocumentStatus
 from kb.registry.store import Registry, create_database
@@ -81,6 +83,131 @@ def cmd_show(args) -> int:
     return 0
 
 
+
+def cmd_serve(args) -> int:
+    """Run the read-only inspector."""
+    try:
+        import uvicorn
+    except ModuleNotFoundError:
+        print('the inspector needs its extra: pip install -e ".[api]"', file=sys.stderr)
+        return 1
+    from kb.api.app import create_app
+
+    _, sf = create_database(args.db)
+    token = os.environ.get("KB_API_TOKEN") or None
+    if token is None and args.host not in ("127.0.0.1", "localhost"):
+        # The inspector serves summaries and extracted text of the whole
+        # corpus. Unauthenticated on a routable interface, it is an
+        # exfiltration endpoint, so refuse rather than warn.
+        print(
+            f"refusing to bind {args.host} without KB_API_TOKEN set.\n"
+            "The inspector exposes document summaries and extracted text.",
+            file=sys.stderr,
+        )
+        return 2
+    if token is None:
+        print("no KB_API_TOKEN set — serving unauthenticated on localhost only")
+    print(f"inspector on http://{args.host}:{args.port}")
+    uvicorn.run(create_app(sf, token=token), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_demo(args) -> int:
+    """Populate a database with a realistic history, for looking at.
+
+    Exercises the semantics the inspector is meant to make visible: a rename,
+    a move, an edit, a duplicate, and a tombstone — plus source records for
+    providers whose connectors do not exist yet, so the configuration view has
+    credentials to report on.
+    """
+    from kb.events import Capabilities
+
+    root = Path(args.location).resolve()
+    (root / "Finance").mkdir(parents=True, exist_ok=True)
+    (root / "Inbox").mkdir(parents=True, exist_ok=True)
+    (root / "Legal").mkdir(parents=True, exist_ok=True)
+
+    def write(rel: str, text: str) -> Path:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return p
+
+    _, sf = create_database(args.db)
+    connector = LocalFolderConnector(root)
+    svc = SyncService(sf)
+    svc.register(connector, "local-docs", "Local documents")
+
+    memo = "Investor update Q3\nRevenue up 18 percent against plan.\n"
+    write("Finance/insurance-renewal.txt",
+          "Home Insurance Renewal 2026\nRenewal deadline 2026-09-01. Annual premium 2430.\n")
+    lease = write("Inbox/lease.txt", "Lease agreement 2024, twelve month term.\n")
+    write("Finance/investor-update.txt", memo)
+    svc.sync(connector, "local-docs")
+
+    # rename, move, edit, duplicate, delete — one pass each so the event log
+    # tells a story rather than a single burst.
+    (root / "Finance/insurance-renewal.txt").rename(root / "Finance/insurance-2026.txt")
+    svc.sync(connector, "local-docs")
+    lease.rename(root / "Legal/lease.txt")
+    svc.sync(connector, "local-docs")
+    (root / "Legal/lease.txt").write_text(
+        "Lease agreement 2024, twelve month term.\nAmended: extended to eighteen months.\n")
+    svc.sync(connector, "local-docs")
+    write("Archive/investor-update-copy.txt", memo)      # identical bytes
+    svc.sync(connector, "local-docs")
+    write("Inbox/scratch.txt", "temporary note\n")
+    svc.sync(connector, "local-docs")
+    (root / "Inbox/scratch.txt").unlink()
+    svc.sync(connector, "local-docs")
+
+    # Sources whose connectors are not written yet. Registered so the
+    # configuration inspector has something to say about credentials.
+    with sf() as s:
+        r = Registry(s)
+        r.register_source(
+            "sharepoint-investors", "sharepoint", "SharePoint — investor relations",
+            Capabilities(stable_object_id=True, change_feed=True,
+                         hash_without_download=True, permissions=True),
+            config={
+                "tenant_id": "peerislands.onmicrosoft.com",
+                "client_id": "8f3c17aa-4d21-4c9e-9d2e-1b7f0a5c6e44",
+                "auth": "client_credentials",
+                "permission_scope": "Sites.Selected",
+                "sites": ["peerislands.sharepoint.com,9a1f,3c7d"],
+                "client_secret_ref": "env:KB_SHAREPOINT_CLIENT_SECRET",
+            },
+        )
+        r.register_source(
+            "dropbox-investors", "dropbox", "Dropbox — investor documents",
+            Capabilities(stable_object_id=True, change_feed=True,
+                         hash_without_download=True, permissions=True),
+            config={
+                "app_key": "s7q2mfk91xz0abc",
+                "account": "team",
+                "path_root": "namespace_id:7",
+                "scopes": "files.metadata.read files.content.read sharing.read",
+                "refresh_token_ref": "env:KB_DROPBOX_REFRESH_TOKEN",
+            },
+        )
+        r.register_source(
+            "nextcloud-home", "webdav", "Nextcloud — home",
+            Capabilities(stable_object_id=True, change_feed=False,
+                         hash_without_download=False, permissions=False),
+            config={
+                "base_url": "https://cloud.example.internal/remote.php/dav",
+                "username": "zeeshan",
+                "app_password_ref": "env:KB_NEXTCLOUD_APP_PASSWORD",
+            },
+        )
+        s.commit()
+
+    print(f"demo database ready at {args.db}")
+    print(f"source tree at {root}")
+    print("now run:  kb serve")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="kb", description="federated document intelligence")
     ap.add_argument("--db", default=DEFAULT_DB)
@@ -100,6 +227,15 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("show", help="show one document in full")
     p.add_argument("document_id")
     p.set_defaults(fn=cmd_show)
+
+    p = sub.add_parser("serve", help="run the read-only inspector")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8420)
+    p.set_defaults(fn=cmd_serve)
+
+    p = sub.add_parser("demo", help="populate a database with a realistic history")
+    p.add_argument("location", help="directory to create the demo tree in")
+    p.set_defaults(fn=cmd_demo)
 
     args = ap.parse_args(argv)
     return args.fn(args)

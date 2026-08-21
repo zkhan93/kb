@@ -1,0 +1,151 @@
+"""The inspector surface: read-only, and never leaks a secret."""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from kb.api.app import create_app  # noqa: E402
+from kb.credentials import REDACTED, credential_statuses, inline_secret_keys, redact  # noqa: E402
+from kb.events import Capabilities  # noqa: E402
+from kb.registry.store import Registry  # noqa: E402
+
+
+@pytest.fixture
+def client(env):
+    env.write("Finance/tax.txt", "Tax return 2025\nTotal due 4210")
+    env.write("Inbox/note.txt", "a note")
+    env.sync()
+    with env.session_factory() as s:
+        Registry(s).register_source(
+            "sharepoint-x",
+            "sharepoint",
+            "SharePoint",
+            Capabilities(stable_object_id=True, change_feed=True,
+                         hash_without_download=True, permissions=True),
+            config={
+                "tenant_id": "contoso.onmicrosoft.com",
+                "client_id": "8f3c17aa",
+                "client_secret_ref": "env:KB_TEST_SECRET",
+                "client_secret": "super-secret-value-that-must-never-appear",
+            },
+        )
+        s.commit()
+    return TestClient(create_app(env.session_factory))
+
+
+def test_overview_counts_content_reuse(client):
+    body = client.get("/api/overview").json()
+    assert body["documents_active"] == 2
+    assert body["sources"] == 2
+    assert body["artifacts"] > 0
+
+
+def test_sources_expose_configuration_without_the_secret(client):
+    sources = {s["id"]: s for s in client.get("/api/sources").json()["sources"]}
+    sp = sources["sharepoint-x"]
+
+    assert sp["tier"] == 1
+    assert sp["config"]["tenant_id"] == "contoso.onmicrosoft.com"
+    # The reference survives — it is the answer to "where does the secret
+    # come from?" — while the value itself is gone.
+    assert sp["config"]["client_secret_ref"] == "env:KB_TEST_SECRET"
+    assert sp["config"]["client_secret"] == REDACTED
+    assert sp["credentials"][0]["ref"] == "env:KB_TEST_SECRET"
+    assert sp["credentials"][0]["present"] is False
+    # And the inline secret is reported as a misconfiguration.
+    assert "client_secret" in sp["inline_secrets"]
+
+
+def test_no_secret_value_appears_anywhere_in_the_api(client):
+    """The whole surface, swept for the plaintext secret."""
+    leaked = []
+    for path in ("/api/overview", "/api/sources", "/api/sources/sharepoint-x",
+                 "/api/documents", "/api/events", "/api/processors"):
+        if "super-secret-value" in client.get(path).text:
+            leaked.append(path)
+    assert not leaked, f"secret leaked from {leaked}"
+
+
+def test_credential_presence_is_reported_without_reading_the_value(monkeypatch, client):
+    monkeypatch.setenv("KB_TEST_SECRET", "resolved-at-runtime")
+    body = client.get("/api/sources/sharepoint-x").json()
+    cred = body["credentials"][0]
+    assert cred["present"] is True
+    assert "resolved-at-runtime" not in client.get("/api/sources/sharepoint-x").text
+
+
+def test_documents_list_and_detail(client):
+    listing = client.get("/api/documents").json()
+    assert listing["matched"] == 2
+    doc = next(d for d in listing["documents"] if d["path"].endswith("tax.txt"))
+    assert doc["versions"] == 1 and doc["artifacts"] == 2
+
+    detail = client.get(f"/api/documents/{doc['document_id']}").json()
+    assert detail["path"] == "/Finance/tax.txt"
+    assert [e["event_type"] for e in detail["events"]] == ["DocumentCreated"]
+    assert {a["artifact_type"] for a in detail["artifacts"]} == {"extracted_text", "summary"}
+
+
+def test_document_detail_accepts_the_short_id_the_ui_shows(client):
+    full = client.get("/api/documents").json()["documents"][0]["document_id"]
+    assert client.get(f"/api/documents/{full[:8]}").json()["document_id"] == full
+
+
+def test_filters(client):
+    assert client.get("/api/documents?q=tax").json()["matched"] == 1
+    assert client.get("/api/documents?status=deleted").json()["matched"] == 0
+    assert client.get("/api/documents?source=nope").json()["matched"] == 0
+
+
+def test_processors_report_coverage(client):
+    body = client.get("/api/processors").json()
+    by_name = {p["name"]: p for p in body["processors"]}
+    assert by_name["summary"]["requires"] == ["extracted_text"]
+    assert by_name["extract_text"]["covered"] == body["content_objects"]
+
+
+def test_bearer_token_is_enforced_when_configured(env):
+    guarded = TestClient(create_app(env.session_factory, token="s3cret"))
+    assert guarded.get("/api/overview").status_code == 401
+    assert guarded.get("/api/overview", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert guarded.get("/api/overview", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+    # The page itself stays reachable so the browser can prompt.
+    assert guarded.get("/api/health").status_code == 200
+
+
+def test_surface_is_read_only(client):
+    for method, path in (("post", "/api/documents"), ("delete", "/api/sources/sharepoint-x"),
+                         ("put", "/api/overview"), ("patch", "/api/documents")):
+        assert getattr(client, method)(path).status_code in (404, 405)
+
+
+# -- credential module in isolation ------------------------------------------
+
+def test_redaction_rules():
+    cfg = {
+        "tenant_id": "t", "client_secret": "abc", "refresh_token": "xyz",
+        "password": "p", "api_key": "k", "secret_ref": "env:NAME",
+        "nested": {"client_secret": "deep"},
+    }
+    out = redact(cfg)
+    assert out["tenant_id"] == "t"
+    assert out["secret_ref"] == "env:NAME"
+    assert out["nested"]["client_secret"] == REDACTED
+    for key in ("client_secret", "refresh_token", "password", "api_key"):
+        assert out[key] == REDACTED
+
+
+def test_malformed_reference_is_ignored_not_crashed():
+    assert credential_statuses({"secret_ref": "not-a-ref"}) == []
+    assert credential_statuses({"secret_ref": None}) == []
+    assert credential_statuses({"secret_ref": "ftp:nope"}) == []
+
+
+def test_inline_secret_detection_ignores_references():
+    assert inline_secret_keys({"secret_ref": "env:A"}) == []
+    assert inline_secret_keys({"client_secret": "literal"}) == ["client_secret"]
+    assert inline_secret_keys({"client_secret": ""}) == []

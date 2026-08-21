@@ -17,6 +17,9 @@ import re
 ALLOWED: dict[str, set[str]] = {
     # The shared vocabulary. Depends on nothing, so everything may depend on it.
     "events": set(),
+    # Credential references. A leaf utility: it resolves and redacts secrets
+    # and must not know what a document is.
+    "credentials": set(),
     # Layer 1. Knows the outside world and the vocabulary — nothing else.
     # Critically: no knowledge of the registry, so a new provider stays cheap.
     "connectors": {"events"},
@@ -32,9 +35,9 @@ ALLOWED: dict[str, set[str]] = {
     # never on a concrete connector.
     "sync": {"events", "registry", "identity", "processing", "connectors.base"},
     # Surfaces. Drive the orchestrator; never reach past it into identity.
-    "api": {"events", "registry", "sync", "processing", "retrieval"},
-    "mcp": {"events", "registry", "sync", "processing", "retrieval"},
-    "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors"},
+    "api": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
+    "mcp": {"events", "registry", "sync", "processing", "retrieval", "credentials"},
+    "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors", "api"},
 }
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"
