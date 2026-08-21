@@ -1,0 +1,177 @@
+"""The unified vocabulary between Layer 1 (connectors) and Layer 2 (knowledgebase).
+
+Layer 1 emits *raw source observations*: "at this path, in this source, there is an
+object that looks like this." It makes no claim about identity.
+
+The identity engine turns those into *canonical document events*: "this is DOC-123
+being moved", "this is new content for DOC-456".
+
+Connectors depend on this module. They depend on nothing else in the platform.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# Capabilities — what a provider can actually do.
+#
+# Providers differ along exactly three axes that matter for identity
+# resolution. A connector declares its axes; the identity engine picks its
+# resolution strategy accordingly. This is what makes "integrates with
+# anything" honest rather than marketing.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """What this connector's provider offers.
+
+    stable_object_id
+        The provider issues an ID that survives rename *and* move. When true,
+        identity resolution is a lookup. When false, it is a heuristic.
+    change_feed
+        The provider can report "what changed since cursor X" without a full
+        enumeration. When false, every sync is a full snapshot.
+    hash_without_download
+        The provider reports a usable content hash in listing metadata, so
+        content-change detection costs no bytes.
+    permissions
+        The provider can report per-object ACLs.
+    """
+
+    stable_object_id: bool = False
+    change_feed: bool = False
+    hash_without_download: bool = False
+    permissions: bool = False
+
+    @property
+    def tier(self) -> int:
+        """1 = thin translation, 2 = partial, 3 = full heuristic machinery.
+
+        Tier 1 providers (Dropbox, Graph, Drive, Box) give us everything.
+        Tier 3 (plain SFTP, a local folder) give us nothing but paths and bytes.
+        The core must be correct at both extremes.
+        """
+        core = (self.stable_object_id, self.change_feed, self.hash_without_download)
+        if all(core):
+            return 1
+        if any(core):
+            return 2
+        return 3
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "stable_object_id": self.stable_object_id,
+            "change_feed": self.change_feed,
+            "hash_without_download": self.hash_without_download,
+            "permissions": self.permissions,
+            "tier": self.tier,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Raw source events (Layer 1 output)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceObservation:
+    """One object seen in a source, right now. Asserts existence, not identity."""
+
+    path: str
+    name: str
+    source_object_id: str | None = None
+    is_dir: bool = False
+    size: int | None = None
+    mime_type: str | None = None
+    modified_at: datetime | None = None
+    etag: str | None = None
+    """Provider version marker: Dropbox `rev`, Graph `cTag`, WebDAV `ETag`.
+    Changes when content changes. Cheap proxy for "do I need to re-hash?"."""
+    content_hash: str | None = None
+    """Set when the connector could obtain it. May be absent on tier 2/3."""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def address(self) -> str:
+        """The connector's addressing key for this object.
+
+        The provider's stable id where one exists, otherwise the path. Callers
+        pass this to `get_content` / `get_metadata`; the connector knows which
+        of the two it issued.
+        """
+        return self.source_object_id or self.path
+
+    @property
+    def parent_path(self) -> str:
+        idx = self.path.rstrip("/").rfind("/")
+        return self.path[:idx] if idx > 0 else "/"
+
+
+@dataclass(frozen=True)
+class SourceDeletion:
+    """An object the provider says is gone.
+
+    Note the nullable id: Dropbox's DeletedMetadata carries a path but no id,
+    so path-based resolution is a required fallback even for a tier 1 provider.
+    """
+
+    source_object_id: str | None = None
+    path: str | None = None
+
+
+@dataclass
+class ChangeBatch:
+    """One unit of work from a connector."""
+
+    observations: list[SourceObservation] = field(default_factory=list)
+    deletions: list[SourceDeletion] = field(default_factory=list)
+    cursor: str | None = None
+    is_full_snapshot: bool = False
+    """When true, absence from `observations` means deleted. Scan-based
+    connectors set this; delta-based connectors do not."""
+    has_more: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Canonical document events (identity engine output, Layer 2 input)
+# ---------------------------------------------------------------------------
+
+
+class EventType(str, Enum):
+    CREATED = "DocumentCreated"
+    RENAMED = "DocumentRenamed"
+    MOVED = "DocumentMoved"
+    CONTENT_CHANGED = "DocumentContentChanged"
+    DELETED = "DocumentDeleted"
+    RESTORED = "DocumentRestored"
+    DUPLICATE_LINKED = "DocumentDuplicateLinked"
+    UNCHANGED = "DocumentUnchanged"
+
+
+#: Events that mean "the bytes are different now" — the only ones that should
+#: ever trigger expensive reprocessing. Everything else is bookkeeping.
+REPROCESSING_EVENTS = frozenset({EventType.CREATED, EventType.CONTENT_CHANGED})
+
+
+@dataclass
+class DocumentEvent:
+    type: EventType
+    document_id: str
+    source_id: str
+    path: str | None = None
+    previous_path: str | None = None
+    version_id: str | None = None
+    content_hash: str | None = None
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def __str__(self) -> str:
+        if self.previous_path and self.path:
+            where = f" {self.previous_path} -> {self.path}"
+        else:
+            where = f" {self.path or self.previous_path or ''}"
+        return f"{self.type.value}[{self.document_id[:8]}]{where}"

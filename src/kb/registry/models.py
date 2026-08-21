@@ -1,0 +1,212 @@
+"""The canonical registry schema.
+
+The founding rule, expressed as tables:
+
+    File Identity  ->  Content Version  ->  Content Object  ->  Derived Artifacts
+    (documents)        (document_versions)  (content_objects)   (derived_artifacts)
+
+`documents` holds durable identity. `document_locations` holds *where it has
+been*, as history. `content_objects` are deduplicated bytes. `derived_artifacts`
+attach to a content hash, not to a document — so a rename, a move, or the same
+file appearing in a second provider costs nothing.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from enum import Enum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+def _now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class DocumentStatus(str, Enum):
+    ACTIVE = "active"
+    DELETED = "deleted"
+    """Tombstoned. The row and all its intelligence are retained; only the
+    source object is gone. We never DELETE FROM documents."""
+
+
+class Source(Base):
+    """One configured external content source."""
+
+    __tablename__ = "sources"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(255))
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    cursor: Mapped[str | None] = mapped_column(Text, default=None)
+    """Opaque provider continuation token. Persisting this correctly is the
+    difference between incremental sync and a full re-crawl."""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class ContentObject(Base):
+    """Unique bytes, identified by hash. The unit that processing attaches to."""
+
+    __tablename__ = "content_objects"
+
+    content_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
+    size: Mapped[int | None] = mapped_column(Integer, default=None)
+    mime_type: Mapped[str | None] = mapped_column(String(255), default=None)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Document(Base):
+    """Durable identity. Independent of path, name, and provider."""
+
+    __tablename__ = "documents"
+
+    document_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"), index=True)
+    source_object_id: Mapped[str | None] = mapped_column(String(512), default=None)
+    """The provider's own stable ID, when it has one. NULL for tier 3 sources,
+    where identity is resolved heuristically instead."""
+    status: Mapped[str] = mapped_column(String(16), default=DocumentStatus.ACTIVE.value)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    locations: Mapped[list[DocumentLocation]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", lazy="selectin"
+    )
+    versions: Mapped[list[DocumentVersion]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+    __table_args__ = (
+        # NULLs are distinct in both SQLite and Postgres, so tier 3 sources
+        # (many NULL object ids) coexist with this constraint naturally.
+        UniqueConstraint("source_id", "source_object_id", name="uq_document_source_object"),
+    )
+
+    @property
+    def current_location(self) -> DocumentLocation | None:
+        return next((loc for loc in self.locations if loc.is_current), None)
+
+    @property
+    def current_version(self) -> DocumentVersion | None:
+        return next((v for v in self.versions if v.is_current), None)
+
+    @property
+    def path(self) -> str | None:
+        loc = self.current_location
+        return loc.path if loc else None
+
+
+class DocumentLocation(Base):
+    """Where a document has lived. Append-only history, one current row."""
+
+    __tablename__ = "document_locations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.document_id"), index=True)
+    source_id: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(String(512))
+    parent_path: Mapped[str] = mapped_column(Text)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    document: Mapped[Document] = relationship(back_populates="locations")
+
+    __table_args__ = (Index("ix_location_source_path", "source_id", "path"),)
+
+
+class DocumentVersion(Base):
+    """A content state of a document. New version only when bytes change."""
+
+    __tablename__ = "document_versions"
+
+    version_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.document_id"), index=True)
+    content_hash: Mapped[str] = mapped_column(ForeignKey("content_objects.content_hash"))
+    sequence: Mapped[int] = mapped_column(Integer, default=1)
+    source_etag: Mapped[str | None] = mapped_column(String(512), default=None)
+    size: Mapped[int | None] = mapped_column(Integer, default=None)
+    modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    document: Mapped[Document] = relationship(back_populates="versions")
+
+
+class DerivedArtifact(Base):
+    """Any processor output: extracted text, summary, PageIndex tree, embeddings.
+
+    Keyed by content hash + processor identity, NOT by document. That single
+    decision is what makes renames free, moves free, and cross-provider
+    duplicates free.
+    """
+
+    __tablename__ = "derived_artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    content_hash: Mapped[str] = mapped_column(
+        ForeignKey("content_objects.content_hash"), index=True
+    )
+    artifact_type: Mapped[str] = mapped_column(String(64))
+    processor: Mapped[str] = mapped_column(String(128))
+    processor_version: Mapped[str] = mapped_column(String(64))
+    config_hash: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(32), default="completed")
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "content_hash",
+            "processor",
+            "processor_version",
+            "config_hash",
+            name="uq_artifact_cache_key",
+        ),
+    )
+
+
+class DocumentEventLog(Base):
+    """Every canonical event, persisted. Design rule 8: everything is an event.
+
+    Downstream systems subscribe to this rather than polling the registry.
+    """
+
+    __tablename__ = "document_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(String(36), index=True)
+    source_id: Mapped[str] = mapped_column(String(64))
+    event_type: Mapped[str] = mapped_column(String(64))
+    path: Mapped[str | None] = mapped_column(Text, default=None)
+    previous_path: Mapped[str | None] = mapped_column(Text, default=None)
+    version_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    content_hash: Mapped[str | None] = mapped_column(String(128), default=None)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -1,0 +1,311 @@
+"""Data access for the canonical registry.
+
+Deliberately thin. The interesting logic lives in the identity engine; this
+module only knows how to read and write the spine.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from kb.events import Capabilities, DocumentEvent
+from kb.registry.models import (
+    Base,
+    ContentObject,
+    DerivedArtifact,
+    Document,
+    DocumentEventLog,
+    DocumentLocation,
+    DocumentStatus,
+    DocumentVersion,
+    Source,
+)
+
+
+def _now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+def create_database(url: str = "sqlite:///kb.db", *, echo: bool = False) -> tuple[Engine, sessionmaker[Session]]:
+    """Create the engine and schema.
+
+    SQLite by default so the core is testable with zero infrastructure. The
+    schema is written to be Postgres-compatible; production points this at
+    Postgres, where pgvector and full-text search will later live alongside it.
+    """
+    engine = create_engine(url, echo=echo)
+    Base.metadata.create_all(engine)
+    return engine, sessionmaker(bind=engine, expire_on_commit=False)
+
+
+class Registry:
+    """Reads and writes the canonical registry within one Session."""
+
+    def __init__(self, session: Session) -> None:
+        self.s = session
+
+    # -- sources ----------------------------------------------------------
+
+    def register_source(
+        self,
+        source_id: str,
+        kind: str,
+        name: str,
+        capabilities: Capabilities,
+        config: dict[str, Any] | None = None,
+    ) -> Source:
+        src = self.s.get(Source, source_id)
+        if src is None:
+            src = Source(id=source_id, kind=kind, name=name, config=config or {})
+            self.s.add(src)
+        src.capabilities = capabilities.as_dict()
+        self.s.flush()
+        return src
+
+    def get_source(self, source_id: str) -> Source | None:
+        return self.s.get(Source, source_id)
+
+    def save_cursor(self, source_id: str, cursor: str | None) -> None:
+        src = self.s.get(Source, source_id)
+        if src is not None:
+            src.cursor = cursor
+            src.last_synced_at = _now()
+
+    # -- document lookup --------------------------------------------------
+
+    def by_object_id(self, source_id: str, object_id: str) -> Document | None:
+        return self.s.scalars(
+            select(Document).where(
+                Document.source_id == source_id,
+                Document.source_object_id == object_id,
+            )
+        ).first()
+
+    def by_current_path(self, source_id: str, path: str) -> Document | None:
+        return self.s.scalars(
+            select(Document)
+            .join(DocumentLocation)
+            .where(
+                DocumentLocation.source_id == source_id,
+                DocumentLocation.path == path,
+                DocumentLocation.is_current.is_(True),
+            )
+        ).first()
+
+    def active_documents(self, source_id: str) -> list[Document]:
+        return list(
+            self.s.scalars(
+                select(Document).where(
+                    Document.source_id == source_id,
+                    Document.status == DocumentStatus.ACTIVE.value,
+                )
+            )
+        )
+
+    def tombstones_with_hash(self, source_id: str, content_hash: str) -> list[Document]:
+        """Deleted documents in this source whose current version has these bytes.
+
+        Used to recognise a restore rather than inventing a new identity.
+        """
+        return list(
+            self.s.scalars(
+                select(Document)
+                .join(DocumentVersion)
+                .where(
+                    Document.source_id == source_id,
+                    Document.status == DocumentStatus.DELETED.value,
+                    DocumentVersion.content_hash == content_hash,
+                    DocumentVersion.is_current.is_(True),
+                )
+            )
+        )
+
+    def location_history(self, document_id: str) -> list[DocumentLocation]:
+        return list(
+            self.s.scalars(
+                select(DocumentLocation)
+                .where(DocumentLocation.document_id == document_id)
+                .order_by(DocumentLocation.valid_from, DocumentLocation.id)
+            )
+        )
+
+    def versions(self, document_id: str) -> list[DocumentVersion]:
+        return list(
+            self.s.scalars(
+                select(DocumentVersion)
+                .where(DocumentVersion.document_id == document_id)
+                .order_by(DocumentVersion.sequence)
+            )
+        )
+
+    # -- mutation ---------------------------------------------------------
+
+    def content_object_exists(self, content_hash: str) -> bool:
+        return self.s.get(ContentObject, content_hash) is not None
+
+    def ensure_content_object(
+        self, content_hash: str, size: int | None, mime_type: str | None
+    ) -> tuple[ContentObject, bool]:
+        """Returns (object, is_new). is_new=False means these exact bytes are
+        already known — so any processing done for them can be reused."""
+        existing = self.s.get(ContentObject, content_hash)
+        if existing is not None:
+            return existing, False
+        obj = ContentObject(content_hash=content_hash, size=size, mime_type=mime_type)
+        self.s.add(obj)
+        self.s.flush()
+        return obj, True
+
+    def create_document(self, source_id: str, source_object_id: str | None) -> Document:
+        doc = Document(source_id=source_id, source_object_id=source_object_id)
+        self.s.add(doc)
+        self.s.flush()
+        return doc
+
+    def set_location(self, doc: Document, path: str, name: str, parent_path: str) -> DocumentLocation:
+        """Close the current location row and open a new one. History is kept."""
+        now = _now()
+        for loc in doc.locations:
+            if loc.is_current:
+                loc.is_current = False
+                loc.valid_to = now
+        loc = DocumentLocation(
+            document_id=doc.document_id,
+            source_id=doc.source_id,
+            path=path,
+            name=name,
+            parent_path=parent_path,
+            is_current=True,
+            valid_from=now,
+        )
+        self.s.add(loc)
+        doc.locations.append(loc)
+        self.s.flush()
+        return loc
+
+    def add_version(
+        self,
+        doc: Document,
+        content_hash: str,
+        *,
+        etag: str | None = None,
+        size: int | None = None,
+        modified_at: datetime | None = None,
+    ) -> DocumentVersion:
+        seq = 1
+        for v in doc.versions:
+            if v.is_current:
+                v.is_current = False
+            seq = max(seq, v.sequence + 1)
+        ver = DocumentVersion(
+            document_id=doc.document_id,
+            content_hash=content_hash,
+            sequence=seq,
+            source_etag=etag,
+            size=size,
+            modified_at=modified_at,
+            is_current=True,
+        )
+        self.s.add(ver)
+        doc.versions.append(ver)
+        self.s.flush()
+        return ver
+
+    def touch(self, doc: Document) -> None:
+        doc.last_seen_at = _now()
+
+    def tombstone(self, doc: Document) -> None:
+        """Design rule 9. Never DELETE FROM documents.
+
+        Status flips and deleted_at is stamped. Locations, versions, and every
+        derived artifact stay exactly where they are, so the system can still
+        answer "where did that old lease go?".
+        """
+        doc.status = DocumentStatus.DELETED.value
+        doc.deleted_at = _now()
+
+    def restore(self, doc: Document) -> None:
+        doc.status = DocumentStatus.ACTIVE.value
+        doc.deleted_at = None
+        doc.last_seen_at = _now()
+
+    # -- events -----------------------------------------------------------
+
+    def log(self, event: DocumentEvent) -> DocumentEventLog:
+        row = DocumentEventLog(
+            document_id=event.document_id,
+            source_id=event.source_id,
+            event_type=event.type.value,
+            path=event.path,
+            previous_path=event.previous_path,
+            version_id=event.version_id,
+            content_hash=event.content_hash,
+            detail=event.detail,
+        )
+        self.s.add(row)
+        return row
+
+    def events_for(self, document_id: str) -> list[DocumentEventLog]:
+        return list(
+            self.s.scalars(
+                select(DocumentEventLog)
+                .where(DocumentEventLog.document_id == document_id)
+                .order_by(DocumentEventLog.id)
+            )
+        )
+
+    # -- artifacts --------------------------------------------------------
+
+    def get_artifact(
+        self, content_hash: str, processor: str, processor_version: str, config_hash: str = ""
+    ) -> DerivedArtifact | None:
+        return self.s.scalars(
+            select(DerivedArtifact).where(
+                DerivedArtifact.content_hash == content_hash,
+                DerivedArtifact.processor == processor,
+                DerivedArtifact.processor_version == processor_version,
+                DerivedArtifact.config_hash == config_hash,
+            )
+        ).first()
+
+    def put_artifact(
+        self,
+        content_hash: str,
+        artifact_type: str,
+        processor: str,
+        processor_version: str,
+        data: dict[str, Any],
+        config_hash: str = "",
+    ) -> DerivedArtifact:
+        art = DerivedArtifact(
+            content_hash=content_hash,
+            artifact_type=artifact_type,
+            processor=processor,
+            processor_version=processor_version,
+            config_hash=config_hash,
+            data=data,
+        )
+        self.s.add(art)
+        self.s.flush()
+        return art
+
+    def artifacts_for_document(self, doc: Document) -> list[DerivedArtifact]:
+        """Artifacts reachable from a document's *current* content.
+
+        Note this is an indirection through the content hash, not a foreign key
+        to the document. That is the point: the document can move or be renamed
+        and this query returns the same rows.
+        """
+        ver = doc.current_version
+        if ver is None:
+            return []
+        return list(
+            self.s.scalars(
+                select(DerivedArtifact).where(DerivedArtifact.content_hash == ver.content_hash)
+            )
+        )
