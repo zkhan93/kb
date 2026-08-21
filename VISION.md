@@ -26,6 +26,16 @@ The founding rule everything follows from:
 
 > **A file's identity must be independent of its current path, filename, or provider.**
 
+And the distinction that makes it a product rather than a preference:
+
+> **Identity by *observation*, not by *interception*.**
+
+Every system that gets identity right today is the repository that mints the ids — it sees the rename because it *performed* the rename. Nextcloud is the clean example. Rename a file through Nextcloud and `oc:fileid` survives, carrying its embeddings with it. Rename the same file directly on the underlying storage, and the admin manual is blunt:
+
+> "the scanner cannot reliably detect that an entry was renamed. It sees the old name as deleted and the new name as a newly created entry. This causes metadata loss: all shares, tags, comments, and activity history associated with the old entry are permanently deleted from Nextcloud's database… If users rename files or folders directly on the external storage (outside Nextcloud), that metadata loss is **unavoidable**."
+
+We never own the write path. Reconstructing identity from observation alone is the problem this platform exists to solve — and the reason the gap is structural rather than accidental.
+
 A rename, a move, even a migration to a different storage provider must never destroy the expensive intelligence we've derived — summaries, extracted text, page indexes, embeddings, history.
 
 ### Non-goals
@@ -121,10 +131,17 @@ Lives on the knowledgebase side (it needs the registry's history). Absorbs provi
 | Box | ✓ | ✓ events | ✓ | 1 |
 | Confluence | ✓ | partial (CQL) | ✗ | 2 |
 | S3 / MinIO | key only | ✓ notifications | ✓ (ETag) | 2 |
-| Nextcloud / OpenCloud (WebDAV) | ✓ `oc:fileid` | weak (scan) | ✗ | 2 |
+| Nextcloud (WebDAV) | ~ `oc:fileid` [^nc] | weak (scan) | ✗ | 2 |
+| OpenCloud (WebDAV) | ~ per-space [^oc] | weak (scan) | ✗ | 2 |
 | Plain WebDAV / SFTP | ✗ | ✗ | ✗ | 3 |
 
+[^nc]: Survives renames made *through* Nextcloud; lost for out-of-band renames (vendor-documented, above). Also not path-unique — the same file mounted at several paths reports one `oc:fileid` — so key on `(fileid, mount)`. Note too that Nextcloud has shipped **no Dropbox or Google Drive backend since v13** (Dropbox removed when API v1 was retired), so its external storage cannot serve as a connector layer for our primary corpus.
+
+[^oc]: Resource ids embed the space: `storageid$spaceid!opaqueid`. Cross-space moves are refused outright (`errtypes.NotSupported`), and the web UI silently degrades MOVE to COPY *without removing the source* — yielding a broken reference and a duplicate.
+
 The identity engine picks its resolution strategy from the declared tier. Tier 1 is thin translation; tier 3 exercises the full heuristic machinery.
+
+**Stable ids are container-scoped on every provider we target** — SharePoint per drive, Dropbox per namespace, OpenCloud per space. A move across that boundary arrives as an unrelated delete plus create with no correlation key, so hash pairing runs for every provider, not only tier 3.
 
 ### Dropbox first
 

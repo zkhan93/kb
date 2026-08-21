@@ -291,3 +291,268 @@ Jira, OneDrive, S3, SharePoint). **Vectara: zero managed connectors**, ~10 self-
   The 2025–26 story is repositioning to *"governed, grounded, auditable AI agents"* and a six-figure
   price floor, vacating the mid-market. Total-funding discrepancy ($53.5M disclosed vs $73.5M per
   Tracxn) `unverified`.
+
+---
+
+## 3. Hyperscalers — Microsoft Copilot connectors, Google Gemini Enterprise, Amazon Q/Kendra
+
+**Three of the brief's premises turned out wrong and are corrected here:** Amazon **Q Business is also closed
+to new customers**, not just Kendra; **Google Cloud Search has no retirement notice** (do not write
+"retired"); and **Microsoft's connector index quotas are no longer published** at all.
+
+### 3.1 Identity
+
+**Microsoft — a developer-asserted opaque string with no immutability guarantee.**
+`externalItem.id` is *"Developer-provided unique ID of the item within the containing externalConnection.
+Must be alphanumeric and a maximum of 128 characters. Required."*
+([API ref](https://learn.microsoft.com/en-us/graph/api/resources/externalconnectors-externalitem)).
+The docs **never say "immutable"**; the burden is handed to the connector author: *"You can use the primary
+key from your data source as the item ID or derive it from one or more fields"*
+([manage-items](https://learn.microsoft.com/en-us/graph/connecting-external-content-manage-items)).
+No ETag, no `If-Match`, no version field, **no rename/move/tombstone primitive anywhere in the API**.
+There is also **no `delta` on external items** — connectors are push-only
+([delta overview](https://learn.microsoft.com/en-us/graph/delta-query-overview)).
+So a rename survives only if the connector's id derivation ignores name and path; path-keyed sources (file
+shares, SharePoint Server, websites) produce **a new item plus an orphan**, and the orphan lingers until
+*"items that aren't rediscovered during crawls for 28 days are automatically removed"*
+([manage-connector](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/manage-connector)).
+Derived work does not survive a new id: `acl` is a required per-ingest property and `activities` is
+*"a transient property… You can only write to this property"*. `url` is presentation metadata, and
+*"URL changes take effect in Copilot results after the next scheduled full crawl."*
+
+**Google — the legacy product was rigorous; the successor threw it away.**
+Cloud Search had genuine optimistic concurrency: *"The indexing system stores the version from the
+datasource as a byte string and compares the Item version in the index to the version of the queued Item
+using lexical ordering. Cloud Search Indexing won't index or delete any queued item with a version value
+that is less than or equal to the version of the currently indexed item"*
+([items ref](https://developers.google.com/cloud-search/docs/reference/rest/v1/indexing.datasources.items)),
+with versioned deletes and queue-flipping sweeps for deletion detection
+([queues guide](https://developers.google.com/workspace/cloud-search/docs/guides/queues)).
+**Vertex AI Search / Gemini Enterprise `Document` marks `id` and `name` "Immutable" but has no version
+field and no ETag at all** — full property set `id, name, schemaId, content, structData, jsonData,
+parentDocumentId, aclInfo, derivedStructData, indexTime, indexStatus`. **Last writer wins.** A clean
+regression. And `autoGenerateIds` is worse: *"Document.ids are automatically generated based on the hash
+of the payload, where IDs may not be consistent during multiple imports"* — content-hash identity that
+duplicates on every edit. `reconciliationMode: FULL` *"Calculates diff and replaces the entire document
+dataset."*
+The one bright spot is upstream, not in the search layer: *"File IDs are stable throughout the life of the
+file, even if the file name changes"*
+([Drive about-files](https://developers.google.com/workspace/drive/api/guides/about-files)) — but path is
+stored as ordinary mutable metadata (`containerName` / `structData`), so **a move overwrites the old
+location with no record that it changed.**
+
+**AWS — global uniqueness, path-derived in practice.**
+*"A identifier of the document in the index. Note, each document ID must be unique per index. You cannot
+create a data source to index your documents with their unique IDs and then use the `BatchPutDocument` API
+to index the same documents, or vice versa"*
+([Document.Id](https://docs.aws.amazon.com/kendra/latest/APIReference/API_Document.html)); and
+*"Document IDs are global to an index and must be unique per index"*
+([S3 connector](https://docs.aws.amazon.com/kendra/latest/dg/data-source-s3.html)). Upsert semantics for
+`BatchPutDocument` are **not documented**. For S3 the natural key is the object key, so **a rename or move
+is delete + insert**: new document, orphaned old one, derived work lost. AWS's answer is a blunt safety net
+rather than identity continuity — *"If the number of documents to be deleted exceeds the configured
+threshold percentage, the delete phase will be skipped"*
+([connector concepts](https://docs.aws.amazon.com/amazonq/latest/qbusiness-ug/connector-concepts.html)).
+
+### 3.2 Sync — incremental is systematically weaker than it sounds
+
+**Microsoft states the limitation outright**
+([Copilot connectors FAQ](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/frequently-asked-questions)):
+*"An incremental crawl: - Only updates items that changed since the last crawl. - **Doesn't handle
+deletions, so items removed from the data source remain in the index.** - **Incremental crawls don't
+currently support processing of updates to permissions.**"* Hence the instruction
+*"Run full crawls periodically to maintain sync accuracy"*
+([deployment-overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/deployment-overview)).
+And *"Some connectors don't support incremental crawls"* — **Microsoft publishes no per-connector crawl
+matrix, which is itself a finding.** Verified full-crawl-only cases: Enterprise Websites
+(*"Incremental crawl is only supported when the sitemap crawling option is selected"*) and Azure DevOps
+work items (*"Group membership changes are reflected during full crawls"*). Crawls starve each other:
+*"Only one category of crawl - scheduled or on-demand - can run on a connection at any time."*
+
+**Google.** The Cloud Search SDK's "incremental" strategy still enumerates everything —
+`ListingConnector` *"Scans the entire repository to determine the status of each item, then indexes only
+new or updated items"*
+([content connector guide](https://developers.google.com/workspace/cloud-search/docs/guides/content-connector));
+the index is the checkpoint store, not a source change token. The real delta lives in Drive's changes API
+(`changes.getStartPageToken`, `newStartPageToken`, `includeRemoved`
+— [manage-changes](https://developers.google.com/workspace/drive/api/guides/manage-changes)).
+Gemini Enterprise has a **30-minute floor**: `refreshInterval` *"The minimum is 30 minutes and maximum is
+7 days"*; `incrementalRefreshInterval` defaults to 3h and is *"Applicable to only 3P connectors"*;
+`syncMode: STREAMING` admits *"The streaming feature is not supported yet."* Real-time sync is 5
+connectors, all preview (Jira Cloud, Confluence Cloud, OneDrive, SharePoint Online, ServiceNow)
+([release notes](https://docs.cloud.google.com/gemini/enterprise/docs/release-notes)). ACLs sync on a
+separate `identityRefreshInterval` of *"at least 30 minutes and at most 7 days"* — **permission
+revocations can lag content by a week.** The customer's "sync since" control was **removed**.
+
+**AWS has the cleanest published taxonomy and a naming trap.** Console modes: *"Full sync… New or
+modified content sync… New, modified, or deleted content sync… Change log"*. But in the API,
+**`FULL_CRAWL` means incremental** — *"`FORCED_FULL_CRAWL` to freshly index all content… `FULL_CRAWL` to
+index only new, modified, and deleted content"*. And *"Available sync mode features vary across data source
+connectors"* with, again, **no published matrix**. ACLs refresh only on crawl: *"To capture ACL changes…
+re-sync your data source regularly."*
+
+### 3.3 Version / location history — verified absent by schema enumeration
+
+- **Microsoft:** `externalItem` has exactly four properties (`acl`, `content`, `id`, `properties`). No
+  version, no eTag, no previous path. *"When an indexed user and tenant level document is updated, the
+  changes are immediately indexed"* — overwrite, not append
+  ([semantic index](https://learn.microsoft.com/en-us/microsoftsearch/semantic-index-for-copilot)),
+  and on the same page *"Archived SharePoint Data | Not supported."* Near-miss to pre-empt: the Veeva
+  Vault connector indexes *"version histories"* — that is a version-**label string** on the current item,
+  not retrievable prior content.
+- **Google:** all 29 version/revision matches in the entire Discovery Engine v1 discovery document refer
+  to **Gemini model versions**, not documents. `parentDocumentId` *"Currently supports at most two level
+  document hierarchy"* — it cannot even model a deep path, let alone its history.
+- **AWS:** `_version` is *"An identifier for the specific version of a document"* — a facetable metadata
+  string. No `as-of` parameter on Retrieval or Query. S3 object versioning is not traversed.
+- **The source/search distinction the brief asked for, confirmed:** SharePoint version history
+  ([overview](https://learn.microsoft.com/en-us/sharepoint/version-overview)) and Drive revisions
+  (*"Purgeable revisions are typically preserved for 30 days"*) are **source-system** features that stop
+  at the index boundary. You can ask Drive what a file looked like last week. **You cannot ask any of
+  these three search layers what the index said last week, what the document's previous text was, or
+  where the file used to live.** Time-travel retrieval and path lineage do not exist in this category.
+
+### 3.4 Deployment — no customer-hosted index exists anywhere here
+
+| | Index location | Customer-run component | Customer-hosted index? |
+|---|---|---|---|
+| Microsoft | M365 tenant region, Microsoft cloud | **Graph connector agent** (on-prem, Windows) | **No** |
+| Google (Gemini Ent.) | Google Cloud (`global`/`us`/`eu`/5 in-country) | none — connectors are Google-run SaaS | **No** |
+| Google (Cloud Search) | Google cloud | **Connector SDK on customer infra** | **No** |
+| AWS | **Customer's own AWS account and region** | everything in-account | Closest of the three |
+
+- Microsoft: *"When data enters the Microsoft cloud through the Copilot connectors platform, it's stored in
+  the region where your Microsoft 365 tenant is located"*; *"Microsoft hosts the indexing pipeline in the
+  cloud for most connectors."* The on-prem agent is a crawler, not an index — decisive quote:
+  *"the agent crawls the data and communicates with the Microsoft 365 Copilot connector services to push
+  data to the index. The data indexed through Microsoft 365 Copilot connectors is in the same location"*
+  ([agent FAQ](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/connector-agent-frequently-asked-questions)).
+  Requirements: Windows, 8 cores, 16 GB RAM, *"40-GB Disk space for 5M items and 9GB/Million items after
+  5M"*, **max 3 connections per agent**, *"Proxy authentication isn't supported"*, and reinstalling the
+  agent means *"delete your connections and create new ones."*
+- Google: Cloud Search's connector genuinely ran in-customer (*"A connector can be a separate program, a
+  script that runs in its own process"*) but pushed to `cloudsearch.googleapis.com`. Gemini Enterprise
+  reverses that — connectors are Google-run SaaS, which is why the schema exposes `staticIpAddresses`,
+  `egressFqdns`, `privateConnectivityProjectId`. VPC-SC is a perimeter, not a customer index, and Google
+  says the default is public: *"Gemini Enterprise applications are made publicly accessible to the public
+  internet"*
+  ([VPC-SC doc](https://docs.cloud.google.com/gemini/enterprise/docs/use-vpc-service-controls)).
+  Residency also costs capability: choosing `us`/`eu` over `global` forfeits *"the latest model versions,
+  and the most up-to-date features."*
+- AWS is architecturally closest — the index is a regional resource in the customer's own account with
+  customer KMS keys — but VPC config exists *"to index content stored in data sources running in your
+  private cloud"*, not to relocate the index
+  ([Kendra VPC](https://docs.aws.amazon.com/kendra/latest/dg/vpc-configuration.html)), and
+  *"Not all Amazon Kendra data source connectors support Amazon VPC."*
+
+### 3.5 Pricing
+
+- **Microsoft:** Copilot enterprise add-on **$30/user/mo paid yearly** ($31.50 monthly); Copilot Business
+  add-on **$18/user/mo** promotional against $21 list
+  ([pricing](https://www.microsoft.com/en-us/microsoft-365-copilot/pricing)). Critically:
+  *"**Indexing of synced connector data incurs no extra cost for tenants with Microsoft 365 licenses**"*
+  and *"connector grounding in Copilot is included, and no extra charges apply. Advanced features such as
+  semantic search require at least one Microsoft 365 Copilot license"*
+  ([prerequisites](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/prerequisites)).
+  **The quota model the brief asked about is gone** — `microsoftsearch/licensing` now redirects to a
+  numberless page; the 50M-items/tenant and 500-items/license figures are `unverified` and should not be
+  cited. Live limits: **item size 30 MB** (*"typically 10% of the original file size… 30 MB translates to
+  10,000 pages of parsed content"*), 128 schema properties, 100,000 external groups/tenant
+  ([API limits](https://learn.microsoft.com/en-us/graph/connecting-external-content-api-limits)).
+- **Google:** no pricing page exists (`gemini-enterprise/pricing` 404s). Product page: Business
+  *"Starting at $21 USD per seat per month"* with *"25 GiB storage and data indexing per seat (pooled)"*,
+  1–300 seats; Standard/Plus *"Starting at $30 USD per seat per month"*, up to 75 GiB/seat.
+  **The security paywall is the story: CMEK, VPC-SC, data residency and HIPAA/FedRAMP High are
+  Standard/Plus only**, and Business gets only *"select, segment-relevant connectors."* Underlying Agent
+  Search PAYG: **$1.50/1,000 queries** Standard, **$4.00/1,000** Enterprise, **+$4.00/1,000** advanced
+  generative answers, index storage ≈**$5.00/GB/month**, with *"A request or query is defined as any API
+  call."* Subscription floor: *"Minimum monthly commitment: 1000 queries per minute (QPM) and 50 GB."*
+- **AWS:** Q Business **Lite $3, Pro $20 per user/mo** — but the index bills hourly on top: Starter
+  **$0.140/hr/unit**, Enterprise **$0.264/hr/unit**, each unit *"20,000 documents or 200 MB of extracted
+  text, whichever comes first"* and *"100 hours of connector usage per month."* Kendra: GenAI Enterprise
+  base index **$0.32/hr**; **Basic Enterprise base index $1.40/hr ≈ $1,022/month** before connector hours;
+  connector charges **$30/index/month** (GenAI) or **$0.35/hr syncing + $1 per 1M documents scanned**
+  (Basic) ([Kendra pricing](https://aws.amazon.com/kendra/pricing/)). The $3/$20 headline is misleading in
+  isolation by an order of magnitude.
+
+### 3.6 Data handling
+
+- **Microsoft** is the strongest on paper for a confidential corpus *inside* M365: *"Data generated by
+  indexing remains within your company's tenant"*, stored in *"an isolated and protected customer's tenant
+  container"*, with connector data explicitly in scope; **Customer Key/BYOK supported** for the connector
+  index (*"Microsoft doesn't have (or need) access to partner encryption keys"*), and three separate
+  no-training commitments including *"Prompts, responses, and data accessed through Microsoft Graph aren't
+  used to train foundation LLMs"*
+  ([privacy](https://learn.microsoft.com/en-us/microsoft-365/copilot/microsoft-365-copilot-privacy)).
+  Two cracks: inference roams — *"Microsoft Copilot calls to the LLM are routed to the closest data centers
+  in the region, but also can call into other regions where capacity is available"*, and
+  *"**Models provided by Anthropic as a subprocessor are currently excluded from the EU Data Boundary**"*;
+  and classification does not inherit — *"External source systems might use proprietary or non-standard
+  classification models that don't automatically map to Purview labels."*
+- **Google:** strongest training restriction — *"Google won't use your data to train or fine-tune any
+  AI/ML models without your prior permission or instruction"*
+  ([data governance](https://cloud.google.com/vertex-ai/generative-ai/docs/data-governance)) — but
+  **retention is not zero by default**: *"To achieve zero data retention, customers must take specific
+  actions"*, and in-memory caching of *"inputs, outputs, and derived data"* with a 24-hour TTL is **on by
+  default**. CMEK is *"not retroactive"* (*"Any app or data connector created prior to that will remain
+  unprotected"*) and is Standard/Plus-only.
+- **AWS:** the cleanest single sentence in the category — *"Amazon Q Business does not use customer data
+  for service improvement or for improving underlying LLMs"*
+  ([service improvement](https://docs.aws.amazon.com/amazonq/latest/qbusiness-ug/service-improvement.html)).
+  CMK supported, with two sharp caveats: *"KMS keys are not supported for the Amazon Q Business Starter
+  index"* and migrating to CMK means *"you will have to re-create your application environment."*
+- **None of the three offers a customer-controlled or local model for the search layer.** Content is
+  processed by vendor-hosted models in every case.
+
+### 3.7 Connector counts — counted, not quoted
+
+| Vendor | Counted (Aug 2026) | Vendor's own claim |
+|---|---|---|
+| Microsoft | **~85 unique Microsoft-built + ~147 partner listings ≈ 232 rows** | *"over 100 prebuilt connectors"* |
+| Google Gemini Enterprise | **117 third-party = 19 GA + 98 preview** | none published |
+| Google Cloud Search (legacy) | **105 = 8 Google + 97 partner** | — |
+| AWS Q Business | **25** | — |
+| AWS Kendra | **37 listed** | *"32 native connectors"* / *"43 enterprise sources"* |
+
+Caveats that matter more than the headline: Microsoft's partner rows are *connector × publisher*
+(Confluence Cloud alone from BA Insight, Accenture, RheinInsights and ServiceNow; BA Insight 49 rows,
+Accenture 34), and *"these connectors are built and supported by partners, and support models vary."*
+**Only 16% of Google's 117 are GA**, and the preview tail is consumer SaaS (AllTrails, Trivago, Viator,
+Taskrabbit) — not systems of record; for legacy Cloud Search, *"The connectors in this Connector Directory
+provided by third party partners are not provided by Google. Google makes no promises or commitments
+about the performance, quality, or content."* **AWS's own three published counts (32, 37, 43) disagree
+with each other**, and 11 of the 37 are database variants.
+
+### 3.8 Status — AWS has effectively exited
+
+- **Amazon Kendra:** *"we have made the decision to put Amazon Kendra into **Maintenance Mode, effective
+  June 30, 2026**. As of this date, there is no new feature or capability development for the service, and
+  **as of July 30, 2026, the service is no longer open to new customers**"*
+  ([availability change](https://docs.aws.amazon.com/kendra/latest/dg/kendra-availability-change.html)).
+  The recommended path is Bedrock Managed Knowledge Bases, and AWS publishes the cliff itself:
+  **"Native connectors | Kendra: 32+ connectors | BMKB: 7 connectors."** Features needing workarounds per
+  AWS: *"Query Suggestions, Faceted Search, Custom Synonyms, Spell Checking, Incremental Learning, and
+  Custom Document Enrichment."*
+- **Amazon Q Business:** *"**Amazon Q Business is no longer open to new customers.**… We recommend that
+  customers migrate their Q Business applications… on Amazon Quick"*
+  ([availability change](https://docs.aws.amazon.com/amazonq/latest/qbusiness-ug/qbusiness-availability-change.html)).
+  The page carries **no date** — the widely-reported 31 Jul 2026 cutoff is `unverified`. Migration is
+  "bring your own index" with hard limits (*"a maximum of two Amazon Q Business indexes per region, and
+  this quota cannot be increased"*, *"Once indexes are selected and saved, they cannot be directly
+  unselected"*) and an **AWS-admitted security regression**: *"In a non-IDC implementation, all Amazon
+  Quick users automatically receive access to connected Q Business indexes… you lose the per-user and
+  per-group access distinctions that Q Business enforced at the index level."* Connector gaps are pushed
+  onto MCP, which *"cannot be used as knowledge base data sources for document indexing."*
+- **Google:** the Agentspace rename is official and dated — release notes, **9 Oct 2025**:
+  *"Gemini Enterprise: Google Agentspace is part of Gemini Enterprise — The Google Agentspace experience in
+  the Google Cloud console and the default application is referred to as Gemini Enterprise."*
+  A larger rebrand followed: **Vertex AI Search → "Agent Search on Gemini Enterprise Agent Platform"**
+  ([name changes](https://docs.cloud.google.com/gemini-enterprise-agent-platform/vertex-ai-name-changes)).
+  **Google Cloud Search has NO retirement notice** — API, SDK docs and connector directory are live
+  (docs updated 22 Jul 2026). The citable fact is a redirect chain:
+  `workspace.google.com/products/cloud-search/` → `cloud.google.com/products/agentspace/` →
+  `cloud.google.com/gemini-enterprise`. Accurate wording: **operational, unmarketed, no formal EOL.**
+- **Microsoft:** renamed twice, retired nothing. *"Microsoft 365 Copilot connectors (formerly Microsoft
+  Graph connectors)"* (in-doc from ms.date 2024-11-07), then *"Microsoft 365 Copilot is now named Microsoft
+  Copilot"* (2026-07-09). The agent kept the old name (`aka.ms/gca`, `GcaHostService`) and the API
+  namespace is unchanged (`microsoft.graph.externalConnectors`).
