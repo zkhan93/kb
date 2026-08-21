@@ -79,12 +79,22 @@ a{color:inherit}
 .src-top{display:flex;align-items:baseline;gap:8px}
 .src-id{font-family:var(--mono);font-size:13px;font-weight:600}
 .src-kind{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
-.tier{margin-left:auto;font-family:var(--mono);font-size:10px;font-weight:600;padding:1.5px 6px;border:1px solid currentColor;border-radius:2px;white-space:nowrap}
-.tier-1{color:var(--ok)} .tier-2{color:var(--warn)} .tier-3{color:var(--mid)}
+.mode{margin-left:auto;font-family:var(--mono);font-size:10px;font-weight:600;padding:1.5px 6px;border:1px solid currentColor;border-radius:2px;white-space:nowrap}
+.mode-delta{color:var(--ok)} .mode-scan{color:var(--warn)}
 
 .caps{display:flex;gap:5px;flex-wrap:wrap;margin:9px 0 2px}
-.cap{font-family:var(--mono);font-size:10px;padding:1.5px 5px;border-radius:2px;border:1px solid var(--rule);color:var(--faint)}
-.cap.on{color:var(--ok);border-color:currentColor}
+.cap{display:inline-flex;align-items:center;gap:4px;font-family:var(--mono);font-size:10px;padding:1.5px 6px;border-radius:2px;border:1px dashed var(--rule);color:var(--faint)}
+.cap::before{content:"";width:5px;height:5px;border-radius:50%;border:1px solid currentColor;flex:none}
+.cap.on{color:var(--ok);border-style:solid;border-color:currentColor;background:color-mix(in srgb,var(--ok) 9%,transparent)}
+.cap.on::before{background:currentColor}
+
+/* Plain-language consequence of the capabilities above. This replaces a tier
+   number, which read as a quality ranking rather than a mechanism. */
+.behaviour{margin-top:9px;display:grid;gap:4px}
+.beh{display:grid;grid-template-columns:auto 1fr;gap:8px;font-size:11.5px;line-height:1.45}
+.beh b{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding-top:1px}
+.beh span{color:var(--mid)}
+.beh.warn span{color:var(--warn)}
 
 .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-top:10px}
 .kv dt{font-family:var(--cond);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--faint);padding-top:1px}
@@ -331,21 +341,56 @@ function sourceCard(s) {
 
   const top = el('div', 'src-top');
   top.append(el('span', 'src-id', s.id), el('span', 'src-kind', s.kind));
-  const tier = el('span', 'tier tier-' + (s.tier ?? 3), 'Tier ' + (s.tier ?? '?'));
-  tier.title = 'Tier 1: stable ids, change feed, and free content hashes. Tier 3: none of those.';
-  top.append(tier);
+  const caps = s.capabilities || {};
+
+  // What every sync pass costs, which is the fact an operator acts on.
+  const delta = !!caps.change_feed;
+  const mode = el('span', 'mode ' + (delta ? 'mode-delta' : 'mode-scan'),
+    delta ? 'Delta sync' : 'Full scan');
+  mode.title = delta
+    ? 'This provider reports what changed since the last cursor, so a sync reads only the difference.'
+    : 'This provider has no change feed, so every sync re-lists the whole tree and deletions are found by comparing against the register.';
+  top.append(mode);
   card.append(top);
 
-  const caps = el('div', 'caps');
-  [['stable_object_id','stable ids'],['change_feed','change feed'],
-   ['hash_without_download','free hash'],['permissions','permissions']]
-    .forEach(([k, label]) => {
-      const on = !!(s.capabilities || {})[k];
-      const c = el('span', 'cap' + (on ? ' on' : ''), label);
-      c.title = on ? 'Provided by this connector' : 'Not available — the engine compensates';
-      caps.append(c);
-    });
-  card.append(caps);
+  const CAPS = [
+    ['stable_object_id', 'provider file ids',
+     'The provider issues an id that survives rename and move, so identity is a lookup.',
+     'No durable provider id, so identity is resolved by matching content hashes.'],
+    ['change_feed', 'incremental changes',
+     'Changes since a stored cursor can be requested directly.',
+     'No change feed, so every sync enumerates everything.'],
+    ['hash_without_download', 'hashes in listing',
+     'Listing metadata carries a content hash, so a change is detected without reading bytes.',
+     'No hash in listing, so confirming a change means reading the file.'],
+    ['permissions', 'permissions',
+     'Per-object access control can be read from the provider.',
+     'The provider does not report access control here.'],
+  ];
+  const capRow = el('div', 'caps');
+  CAPS.forEach(([k, label, whenOn, whenOff]) => {
+    const on = !!caps[k];
+    const c = el('span', 'cap' + (on ? ' on' : ''), label);
+    c.title = on ? whenOn : whenOff;
+    capRow.append(c);
+  });
+  card.append(capRow);
+
+  const beh = el('div', 'behaviour');
+  const behRow = (k, text, warn) => {
+    const r = el('div', 'beh' + (warn ? ' warn' : ''));
+    r.append(el('b', null, k), el('span', null, text));
+    beh.append(r);
+  };
+  behRow('identity', caps.stable_object_id
+    ? 'Matched on the provider’s file id. Renames and moves are exact.'
+    : 'Matched on content hash. A file edited and moved in the same pass reads as a delete plus a new file.',
+    !caps.stable_object_id);
+  behRow('changes', caps.hash_without_download
+    ? 'Detected from listing metadata. No bytes are read unless content actually changed.'
+    : 'Confirmed by reading the file, so a sync costs bandwidth even when nothing changed.',
+    !caps.hash_without_download);
+  card.append(beh);
 
   // Operational state first: an operator scans for what is wrong, then
   // expands the one source they need to inspect.
@@ -381,6 +426,16 @@ function sourceCard(s) {
       dl.append(el('dt', null, k.replace(/_/g, ' ')));
       dl.append(el('dd', null, Array.isArray(v) ? v.join(', ') : String(v)));
     });
+    // `tier` is the internal shorthand for the three capabilities above. It is
+    // defined here rather than shown as a headline badge, because a bare
+    // number reads as a quality ranking of the connector when it is really a
+    // statement about what the provider's API offers.
+    dl.append(el('dt', null, 'capability tier'));
+    const t = s.tier ?? '?';
+    dl.append(el('dd', null, `${t} of 3 — ${
+      t === 1 ? 'ids, change feed and listing hashes all available'
+      : t === 2 ? 'some of ids, change feed, listing hashes'
+      : 'none of ids, change feed, listing hashes'}`));
     d.append(dl);
     card.append(d);
   }

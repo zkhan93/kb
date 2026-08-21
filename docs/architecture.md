@@ -181,8 +181,16 @@ Callers must not assume round-trip fidelity.
 | `permissions` | ACLs unavailable; access control must come from elsewhere |
 
 `Capabilities.tier` collapses these to 1 (all present — thin translation),
-2 (partial), or 3 (none — full heuristic machinery). Tier is a convenience for
-reporting; the engine reads the individual axes.
+2 (partial), or 3 (none — full heuristic machinery). The engine always reads the
+individual axes; tier is only internal shorthand.
+
+**Do not surface the tier number as a headline.** It reads as a quality ranking
+of the connector when it is a statement about the provider's API, and it hides
+the only thing worth knowing — *which* axes are missing. Nextcloud is the
+instructive case: it has durable file ids but no change feed and no listing
+hashes, so "tier 2" conveys nothing while "identity is exact, change detection
+costs a read" is directly actionable. The inspector therefore states the
+consequence of each axis and keeps the number in a definition.
 
 **Non-obvious but important:** capability is declared *per connector* while
 some providers vary *per object* — Dropbox reports `content_hash` for ordinary
