@@ -25,7 +25,7 @@ class SyncReport:
     source_id: str
     events: list[DocumentEvent] = field(default_factory=list)
     processed: dict[str, ProcessingResult] = field(default_factory=dict)
-    cursor: str | None = None
+    cursor: dict | None = None
 
     @property
     def counts(self) -> dict[str, int]:
@@ -68,7 +68,7 @@ class SyncService:
             if source is None:
                 raise ValueError(f"unknown source {source_id!r}; call register() first")
 
-            batch = connector.list_changes(source.cursor)
+            batch = connector.list_changes(source.cursor or None)
 
             def hasher(obs: SourceObservation) -> str:
                 return hashlib.sha256(connector.get_content(obs.address)).hexdigest()

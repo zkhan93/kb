@@ -61,9 +61,15 @@ class Source(Base):
     name: Mapped[str] = mapped_column(String(255))
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    cursor: Mapped[str | None] = mapped_column(Text, default=None)
-    """Opaque provider continuation token. Persisting this correctly is the
-    difference between incremental sync and a full re-crawl."""
+    cursor: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    """Opaque-to-the-platform continuation state. Persisting this correctly is
+    the difference between incremental sync and a full re-crawl.
+
+    A dict rather than a string because real providers do not have one cursor.
+    Graph's delta token is *per drive*, so a SharePoint source carries
+    {drive_id: deltaLink} plus a site-discovery watermark — library creation
+    appears in no drive's delta at all. Dropbox needs one cursor per namespace
+    once a team space is involved. Only the connector interprets this."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
@@ -210,3 +216,56 @@ class DocumentEventLog(Base):
     content_hash: Mapped[str | None] = mapped_column(String(128), default=None)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class SourceFolder(Base):
+    """Folder identity, tracked only so subtree operations can be resolved.
+
+    Folders are not documents and get no intelligence. We track them for one
+    reason: providers report a folder rename as a *single* entry and emit
+    nothing for its descendants. Dropbox does exactly this. Without a
+    folder id -> path record there is no way to learn that ten thousand
+    documents just changed path, and they silently orphan.
+
+    Deliberately not part of `documents`: a folder has no content, no version,
+    and no artifacts, and conflating the two would leak into every query.
+    """
+
+    __tablename__ = "source_folders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(String(64), index=True)
+    source_object_id: Mapped[str | None] = mapped_column(String(512), default=None)
+    path: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(String(512))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("source_id", "source_object_id", name="uq_folder_source_object"),
+        Index("ix_folder_source_path", "source_id", "path"),
+    )
+
+
+
+class ConnectorState(Base):
+    """Provider-shaped bookkeeping owned by a connector, not by the platform.
+
+    Connectors are dumb about *identity* but must be smart about their own
+    provider's quirks, and some of those quirks need durable state:
+
+      * Dropbox tombstones carry a path and no id, so the connector needs a
+        path -> (id, kind) index to say what was actually deleted.
+      * Graph's delta feed strips `parentReference.path` entirely and does not
+        re-emit descendants on a folder rename, so the connector must maintain
+        an id -> (parent_id, name) tree just to materialise a path.
+
+    Giving connectors their own namespaced store keeps that out of the
+    canonical registry, where it would masquerade as identity.
+    """
+
+    __tablename__ = "connector_state"
+
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

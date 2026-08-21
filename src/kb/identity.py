@@ -71,6 +71,12 @@ class IdentityEngine:
         """
         events: list[DocumentEvent] = []
         files = [o for o in batch.observations if not o.is_dir]
+        folders = [o for o in batch.observations if o.is_dir]
+
+        # Phase 0 — folder identity, and the subtree moves it implies.
+        # Providers report a folder rename as a single entry and emit nothing
+        # for its descendants, so we expand it here or those documents orphan.
+        events.extend(self._apply_folders(folders))
 
         # Phase 1 — resolve what we can against existing identity.
         matched: dict[str, tuple[Document, SourceObservation]] = {}
@@ -131,24 +137,43 @@ class IdentityEngine:
                 if d.document_id not in matched
             ]
 
-        absent: list[Document] = []
+        absent: dict[str, Document] = {}
         for deletion in batch.deletions:
-            doc = self._resolve_deletion(deletion)
-            if doc is not None and doc.status == DocumentStatus.ACTIVE.value:
-                absent.append(doc)
-        return absent
+            for doc in self._resolve_deletion(deletion):
+                if doc.status == DocumentStatus.ACTIVE.value:
+                    absent[doc.document_id] = doc
+        return list(absent.values())
 
-    def _resolve_deletion(self, deletion: SourceDeletion) -> Document | None:
-        """Deletions may arrive without an object id even from tier 1 providers
-        (Dropbox's DeletedMetadata carries a path only), so path resolution is
-        a required fallback, not a tier 3 concession."""
+    def _resolve_deletion(self, deletion: SourceDeletion) -> list[Document]:
+        """Resolve one tombstone to the documents it actually kills.
+
+        Tombstones are the least informative event any provider emits.
+        Dropbox's DeletedMetadata carries a path but *no object id* and *no
+        file-vs-folder discriminator* — so we try three readings in order:
+        by id, by document path, then as a folder whose whole subtree is gone.
+        """
         if deletion.source_object_id:
             doc = self.r.by_object_id(self.source_id, deletion.source_object_id)
             if doc is not None:
-                return doc
-        if deletion.path:
-            return self.r.by_current_path(self.source_id, deletion.path)
-        return None
+                return [doc]
+        if not deletion.path:
+            return []
+
+        doc = self.r.by_current_path(self.source_id, deletion.path)
+        if doc is not None:
+            return [doc]
+
+        folder = self.r.folder_by_path(self.source_id, deletion.path)
+        if folder is None:
+            return []
+
+        # A folder tombstone means every descendant is gone, and the provider
+        # will not tell us about any of them individually.
+        casualties = self.r.documents_under(self.source_id, folder.path)
+        for nested in self.r.folders_under(self.source_id, folder.path):
+            self.r.forget_folder(nested)
+        self.r.forget_folder(folder)
+        return casualties
 
     # -- phase 3 ----------------------------------------------------------
 
@@ -177,6 +202,65 @@ class IdentityEngine:
 
         remaining_absent = [d for d in absent if d.document_id not in claimed]
         return paired, remaining_absent, still_unresolved
+
+    # -- phase 0 ----------------------------------------------------------
+
+    def _apply_folders(self, folders: list[SourceObservation]) -> list[DocumentEvent]:
+        """Track folder identity and expand any subtree move it reveals.
+
+        Only meaningful for providers that issue stable folder ids. A scan-based
+        provider re-lists every descendant at its new path anyway, so the
+        heuristic pairing in phase 3 already covers it.
+        """
+        events: list[DocumentEvent] = []
+        for obs in folders:
+            if self.caps.stable_object_id and obs.source_object_id:
+                known = self.r.folder_by_object_id(self.source_id, obs.source_object_id)
+                if known is not None and known.path != obs.path:
+                    events.extend(self._move_subtree(known.path, obs.path))
+            self.r.upsert_folder(
+                self.source_id, obs.source_object_id, obs.path, obs.name
+            )
+        return events
+
+    def _move_subtree(self, old_path: str, new_path: str) -> list[DocumentEvent]:
+        """Rebase every document and nested folder under a moved folder.
+
+        Each descendant genuinely moved, so each gets its own MOVED event and
+        its own location-history row. A folder with ten thousand documents
+        under it produces ten thousand events — that is the truth, and the
+        alternative is ten thousand documents pointing at paths that no longer
+        exist.
+        """
+        events: list[DocumentEvent] = []
+        for doc in self.r.documents_under(self.source_id, old_path):
+            loc = doc.current_location
+            if loc is None:
+                continue
+            previous = loc.path
+            rebased = self.r.rebase_path(previous, old_path, new_path)
+            idx = rebased.rfind("/")
+            self.r.set_location(
+                doc, rebased, rebased[idx + 1 :], rebased[:idx] if idx > 0 else "/"
+            )
+            self.r.touch(doc)
+            events.append(
+                DocumentEvent(
+                    type=EventType.MOVED,
+                    document_id=doc.document_id,
+                    source_id=self.source_id,
+                    path=rebased,
+                    previous_path=previous,
+                    detail={"cause": "ancestor folder moved", "derived_artifacts": "retained"},
+                )
+            )
+
+        # Nested folder records must follow, or a later rename of a subfolder
+        # resolves against a stale ancestor path.
+        for nested in self.r.folders_under(self.source_id, old_path):
+            nested.path = self.r.rebase_path(nested.path, old_path, new_path)
+
+        return events
 
     # -- phase 4 ----------------------------------------------------------
 

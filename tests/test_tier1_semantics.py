@@ -28,6 +28,7 @@ class FakeDeltaConnector:
 
     def __init__(self):
         self.objects: dict[str, dict] = {}
+        self.folders: dict[str, dict] = {}
         self._pending: list = []
         self._seq = 0
 
@@ -59,6 +60,46 @@ class FakeDeltaConnector:
         obj = self.objects.pop(object_id)
         self._pending.append(SourceDeletion(source_object_id=None, path=obj["path"]))
 
+    def put_folder(self, object_id: str, path: str) -> None:
+        self.folders[object_id] = {"path": path}
+        self._pending.append(self._observe_folder(object_id))
+
+    def move_folder(self, object_id: str, new_path: str) -> None:
+        """Emit the folder entry and NOTHING for its descendants.
+
+        This is the behaviour both Dropbox and Graph actually exhibit, and the
+        reason folder identity has to be tracked: the provider silently changes
+        the path of every document underneath.
+        """
+        old_path = self.folders[object_id]["path"]
+        self.folders[object_id]["path"] = new_path
+        for o in self.objects.values():
+            if o["path"].startswith(old_path.rstrip("/") + "/"):
+                o["path"] = new_path.rstrip("/") + o["path"][len(old_path.rstrip("/")):]
+        for fid, f in self.folders.items():
+            if fid != object_id and f["path"].startswith(old_path.rstrip("/") + "/"):
+                f["path"] = new_path.rstrip("/") + f["path"][len(old_path.rstrip("/")):]
+        self._pending.append(self._observe_folder(object_id))
+
+    def delete_folder(self, object_id: str) -> None:
+        """One path-only tombstone. No descendant tombstones, no type tag."""
+        folder = self.folders.pop(object_id)
+        prefix = folder["path"].rstrip("/") + "/"
+        for oid in [k for k, v in self.objects.items() if v["path"].startswith(prefix)]:
+            del self.objects[oid]
+        for fid in [k for k, v in self.folders.items() if v["path"].startswith(prefix)]:
+            del self.folders[fid]
+        self._pending.append(SourceDeletion(source_object_id=None, path=folder["path"]))
+
+    def _observe_folder(self, object_id: str) -> SourceObservation:
+        path = self.folders[object_id]["path"]
+        return SourceObservation(
+            path=path,
+            name=path.rstrip("/").rsplit("/", 1)[-1],
+            source_object_id=object_id,
+            is_dir=True,
+        )
+
     def _observe(self, object_id: str) -> SourceObservation:
         o = self.objects[object_id]
         return SourceObservation(
@@ -74,14 +115,14 @@ class FakeDeltaConnector:
 
     # -- connector interface ----------------------------------------------
 
-    def list_changes(self, cursor: str | None = None) -> ChangeBatch:
+    def list_changes(self, cursor: dict | None = None) -> ChangeBatch:
         obs = [x for x in self._pending if isinstance(x, SourceObservation)]
         dels = [x for x in self._pending if isinstance(x, SourceDeletion)]
         self._pending = []
         return ChangeBatch(
             observations=obs,
             deletions=dels,
-            cursor=f"cursor-{self._seq}",
+            cursor={"delta": f"cursor-{self._seq}"},
             is_full_snapshot=False,
         )
 
@@ -191,3 +232,93 @@ def test_cross_source_duplicate_reuses_processing(env, tmp_path):
     doc_id = report.of_type(EventType.CREATED)[0].document_id
     assert report.processed[doc_id].computed == []
     assert report.processed[doc_id].reused == ["extract_text", "summary"]
+
+
+def test_folder_rename_moves_the_entire_subtree(env):
+    """The finding that broke the first draft of the core.
+
+    Providers report a folder rename as a single entry and emit nothing for its
+    descendants. Without folder identity tracking, every document underneath
+    keeps a path that no longer exists.
+    """
+    env.connector.put_folder("id:F", "/Projects")
+    env.connector.put_folder("id:G", "/Projects/Alpha")
+    env.connector.put("id:1", "/Projects/Alpha/spec.txt", "spec body")
+    env.connector.put("id:2", "/Projects/Alpha/budget.txt", "budget body")
+    env.connector.put("id:3", "/Elsewhere/untouched.txt", "untouched")
+    first = env.sync()
+    ids = {e.path: e.document_id for e in first.of_type(EventType.CREATED)}
+    assert len(ids) == 3
+
+    # One folder entry. No descendant entries at all.
+    env.connector.move_folder("id:F", "/Archive/Projects")
+    report = env.sync()
+
+    moved = report.of_type(EventType.MOVED)
+    assert len(moved) == 2, "both descendants must be rebased"
+    by_new = {e.path: e for e in moved}
+    assert set(by_new) == {
+        "/Archive/Projects/Alpha/spec.txt",
+        "/Archive/Projects/Alpha/budget.txt",
+    }
+    # Identity preserved, cause recorded, nothing reprocessed.
+    assert by_new["/Archive/Projects/Alpha/spec.txt"].document_id == ids["/Projects/Alpha/spec.txt"]
+    assert by_new["/Archive/Projects/Alpha/spec.txt"].previous_path == "/Projects/Alpha/spec.txt"
+    assert all(e.detail["cause"] == "ancestor folder moved" for e in moved)
+    assert report.processed == {}
+
+    # The unrelated document is untouched.
+    r = env.registry()
+    other = r.s.get(Document, ids["/Elsewhere/untouched.txt"])
+    assert other.path == "/Elsewhere/untouched.txt"
+
+
+def test_nested_folder_rename_after_ancestor_move(env):
+    """A subfolder rename must resolve against the ancestor's *new* path."""
+    env.connector.put_folder("id:F", "/Projects")
+    env.connector.put_folder("id:G", "/Projects/Alpha")
+    env.connector.put("id:1", "/Projects/Alpha/spec.txt", "spec")
+    doc_id = env.sync().of_type(EventType.CREATED)[0].document_id
+
+    env.connector.move_folder("id:F", "/Archive")
+    env.sync()
+    env.connector.move_folder("id:G", "/Archive/Beta")
+    report = env.sync()
+
+    moved = report.of_type(EventType.MOVED)
+    assert len(moved) == 1
+    assert moved[0].document_id == doc_id
+    assert moved[0].previous_path == "/Archive/Alpha/spec.txt"
+    assert moved[0].path == "/Archive/Beta/spec.txt"
+
+
+def test_folder_delete_cascades_to_every_descendant(env):
+    """A folder tombstone carries a path, no id, and no file/folder tag.
+
+    The provider will not tell us about the documents underneath, so the
+    engine has to work out that they are all gone.
+    """
+    env.connector.put_folder("id:F", "/Housing")
+    env.connector.put_folder("id:G", "/Housing/2024")
+    env.connector.put("id:1", "/Housing/2024/lease.txt", "lease body")
+    env.connector.put("id:2", "/Housing/deed.txt", "deed body")
+    env.connector.put("id:3", "/Other/keep.txt", "keep body")
+    first = env.sync()
+    ids = {e.path: e.document_id for e in first.of_type(EventType.CREATED)}
+
+    env.connector.delete_folder("id:F")
+    report = env.sync()
+
+    deleted = report.of_type(EventType.DELETED)
+    assert len(deleted) == 2, "both descendants must be tombstoned"
+    assert {e.previous_path for e in deleted} == {
+        "/Housing/2024/lease.txt",
+        "/Housing/deed.txt",
+    }
+
+    r = env.registry()
+    for path in ("/Housing/2024/lease.txt", "/Housing/deed.txt"):
+        doc = r.s.get(Document, ids[path])
+        assert doc.status == DocumentStatus.DELETED.value
+        assert r.artifacts_for_document(doc), "tombstones keep their intelligence"
+    assert r.s.get(Document, ids["/Other/keep.txt"]).status == DocumentStatus.ACTIVE.value

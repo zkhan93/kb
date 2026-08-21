@@ -5,6 +5,7 @@ Everything hangs off a platform-issued `document_id`, never a path or filename.
 
 from kb.registry.models import (
     Base,
+    ConnectorState,
     ContentObject,
     DerivedArtifact,
     Document,
@@ -13,11 +14,13 @@ from kb.registry.models import (
     DocumentStatus,
     DocumentVersion,
     Source,
+    SourceFolder,
 )
 from kb.registry.store import Registry
 
 __all__ = [
     "Base",
+    "ConnectorState",
     "ContentObject",
     "DerivedArtifact",
     "Document",
@@ -26,5 +29,6 @@ __all__ = [
     "DocumentStatus",
     "DocumentVersion",
     "Source",
+    "SourceFolder",
     "Registry",
 ]

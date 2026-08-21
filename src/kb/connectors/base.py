@@ -25,7 +25,7 @@ class SourceConnector(Protocol):
         """Declared once; drives the identity engine's resolution strategy."""
         ...
 
-    def list_changes(self, cursor: str | None = None) -> ChangeBatch:
+    def list_changes(self, cursor: dict[str, Any] | None = None) -> ChangeBatch:
         """Report what changed since `cursor`.
 
         Providers with a change feed return only deltas and a new cursor.

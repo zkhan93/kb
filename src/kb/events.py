@@ -130,7 +130,9 @@ class ChangeBatch:
 
     observations: list[SourceObservation] = field(default_factory=list)
     deletions: list[SourceDeletion] = field(default_factory=list)
-    cursor: str | None = None
+    cursor: dict[str, Any] | None = None
+    """Structured continuation state, interpreted only by the connector that
+    produced it. See Source.cursor for why this is not a single string."""
     is_full_snapshot: bool = False
     """When true, absence from `observations` means deleted. Scan-based
     connectors set this; delta-based connectors do not."""

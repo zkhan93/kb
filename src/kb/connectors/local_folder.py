@@ -106,7 +106,7 @@ class LocalFolderConnector:
         return ChangeBatch(
             observations=observations,
             deletions=[],
-            cursor=datetime.now(tz=UTC).isoformat(),
+            cursor={"scanned_at": datetime.now(tz=UTC).isoformat()},
             is_full_snapshot=True,
         )
 

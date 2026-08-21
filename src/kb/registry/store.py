@@ -22,8 +22,10 @@ from kb.registry.models import (
     DocumentEventLog,
     DocumentLocation,
     DocumentStatus,
+    ConnectorState,
     DocumentVersion,
     Source,
+    SourceFolder,
 )
 
 
@@ -70,11 +72,31 @@ class Registry:
     def get_source(self, source_id: str) -> Source | None:
         return self.s.get(Source, source_id)
 
-    def save_cursor(self, source_id: str, cursor: str | None) -> None:
+    def save_cursor(self, source_id: str, cursor: dict[str, Any] | None) -> None:
         src = self.s.get(Source, source_id)
         if src is not None:
-            src.cursor = cursor
+            src.cursor = cursor or {}
             src.last_synced_at = _now()
+
+    # -- connector-owned state --------------------------------------------
+
+    def connector_get(self, source_id: str, key: str) -> dict[str, Any] | None:
+        row = self.s.get(ConnectorState, (source_id, key))
+        return row.value if row is not None else None
+
+    def connector_put(self, source_id: str, key: str, value: dict[str, Any]) -> None:
+        row = self.s.get(ConnectorState, (source_id, key))
+        if row is None:
+            self.s.add(ConnectorState(source_id=source_id, key=key, value=value))
+        else:
+            row.value = value
+            row.updated_at = _now()
+        self.s.flush()
+
+    def connector_delete(self, source_id: str, key: str) -> None:
+        row = self.s.get(ConnectorState, (source_id, key))
+        if row is not None:
+            self.s.delete(row)
 
     # -- document lookup --------------------------------------------------
 
@@ -233,6 +255,84 @@ class Registry:
         doc.status = DocumentStatus.ACTIVE.value
         doc.deleted_at = None
         doc.last_seen_at = _now()
+
+    # -- folders and subtrees ---------------------------------------------
+    #
+    # Exists because providers report a folder rename as one entry and say
+    # nothing about its descendants.
+
+    def folder_by_object_id(self, source_id: str, object_id: str) -> SourceFolder | None:
+        return self.s.scalars(
+            select(SourceFolder).where(
+                SourceFolder.source_id == source_id,
+                SourceFolder.source_object_id == object_id,
+            )
+        ).first()
+
+    def folder_by_path(self, source_id: str, path: str) -> SourceFolder | None:
+        return self.s.scalars(
+            select(SourceFolder).where(
+                SourceFolder.source_id == source_id, SourceFolder.path == path
+            )
+        ).first()
+
+    def upsert_folder(
+        self, source_id: str, object_id: str | None, path: str, name: str
+    ) -> SourceFolder:
+        existing = (
+            self.folder_by_object_id(source_id, object_id)
+            if object_id
+            else self.folder_by_path(source_id, path)
+        )
+        if existing is not None:
+            existing.path = path
+            existing.name = name
+            self.s.flush()
+            return existing
+        folder = SourceFolder(
+            source_id=source_id, source_object_id=object_id, path=path, name=name
+        )
+        self.s.add(folder)
+        self.s.flush()
+        return folder
+
+    def forget_folder(self, folder: SourceFolder) -> None:
+        self.s.delete(folder)
+
+    @staticmethod
+    def _prefix(path: str) -> str:
+        return path.rstrip("/") + "/"
+
+    def documents_under(self, source_id: str, folder_path: str) -> list[Document]:
+        """Active documents whose current location is inside this folder."""
+        prefix = self._prefix(folder_path)
+        return list(
+            self.s.scalars(
+                select(Document)
+                .join(DocumentLocation)
+                .where(
+                    Document.source_id == source_id,
+                    Document.status == DocumentStatus.ACTIVE.value,
+                    DocumentLocation.is_current.is_(True),
+                    DocumentLocation.path.startswith(prefix),
+                )
+            )
+        )
+
+    def folders_under(self, source_id: str, folder_path: str) -> list[SourceFolder]:
+        prefix = self._prefix(folder_path)
+        return list(
+            self.s.scalars(
+                select(SourceFolder).where(
+                    SourceFolder.source_id == source_id,
+                    SourceFolder.path.startswith(prefix),
+                )
+            )
+        )
+
+    def rebase_path(self, path: str, old_prefix: str, new_prefix: str) -> str:
+        tail = path[len(self._prefix(old_prefix)) :]
+        return self._prefix(new_prefix) + tail
 
     # -- events -----------------------------------------------------------
 
