@@ -37,6 +37,33 @@ DAV = "DAV:"
 OC = "http://owncloud.org/ns"
 NS = {"d": DAV, "oc": OC}
 
+#: Flavors whose servers issue a durable per-object id over DAV.
+#:
+#: Nextcloud/ownCloud expose `oc:fileid`, which survives rename and move —
+#: but only for changes made *through* the server. An out-of-band rename on an
+#: external-storage mount is seen as delete + create, and Nextcloud's own admin
+#: manual calls the resulting metadata loss "unavoidable". That is precisely the
+#: case this platform exists to absorb.
+#:
+#: OpenCloud/oCIS also expose `oc:fileid`, but the id embeds the space
+#: (`storageid$spaceid!opaqueid`) and cross-space MOVE is refused outright by
+#: both storage drivers — the web UI silently downgrades it to COPY without
+#: removing the source. So an id is durable *within* a space and mints afresh
+#: across one. Hash pairing in the identity engine covers that boundary, which
+#: is why it runs for every provider rather than only for tier 3.
+ID_BEARING_FLAVORS = frozenset({"nextcloud", "owncloud", "opencloud"})
+
+#: Nextcloud/ownCloud serve files under /remote.php/dav/files/<user>/…;
+#: OpenCloud and oCIS use a spaces endpoint, /dav/spaces/<spaceid>/…. The
+#: connector does not construct these — `base_url` is given verbatim — but the
+#: distinction matters when configuring a source, so it is recorded here.
+FLAVOR_ENDPOINT_HINTS = {
+    "nextcloud": "/remote.php/dav/files/<user>/",
+    "owncloud": "/remote.php/dav/files/<user>/",
+    "opencloud": "/dav/spaces/<spaceid>/",
+    "generic": "<server-defined>",
+}
+
 PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
   <d:prop>
@@ -47,6 +74,8 @@ PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
     <d:getetag/>
     <oc:fileid/>
     <oc:permissions/>
+    <oc:spaceid/>
+    <oc:file-parent/>
   </d:prop>
 </d:propfind>
 """
@@ -150,7 +179,7 @@ class WebDavConnector:
             # Nextcloud/ownCloud issue oc:fileid, which survives rename and
             # move. A generic server gives us nothing, so identity falls back
             # to content-hash pairing.
-            stable_object_id=self.flavor in {"nextcloud", "owncloud"},
+            stable_object_id=self.flavor in ID_BEARING_FLAVORS,
             change_feed=False,
             hash_without_download=False,
             permissions=False,
@@ -223,6 +252,11 @@ class WebDavConnector:
                 "mime_type": _text(prop, "d:getcontenttype"),
                 "modified_at": _parse_datetime(_text(prop, "d:getlastmodified")),
                 "fileid": _text(prop, "oc:fileid"),
+                # OpenCloud/oCIS only. `space` records the container an id is
+                # scoped to; `parent` is the id-linked tree, which is what makes
+                # a folder rename resolvable without re-listing descendants.
+                "space": _text(prop, "oc:spaceid"),
+                "parent": _text(prop, "oc:file-parent"),
                 "permissions": _text(prop, "oc:permissions"),
             }
 

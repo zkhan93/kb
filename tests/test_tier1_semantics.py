@@ -15,7 +15,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from kb.events import Capabilities, ChangeBatch, EventType, SourceDeletion, SourceObservation
+from kb.events import (
+    Capabilities,
+    ChangeBatch,
+    EventType,
+    SourceDeletion,
+    SourceObservation,
+    canonical_hash,
+)
 from kb.registry.models import Document, DocumentStatus
 from kb.registry.store import Registry, create_database
 from kb.sync import SyncService
@@ -45,7 +52,7 @@ class FakeDeltaConnector:
     # -- test-side helpers ------------------------------------------------
 
     def put(self, object_id: str, path: str, body: str) -> None:
-        h = hashlib.sha256(body.encode()).hexdigest()
+        h = canonical_hash(body.encode())
         rev = f"rev{self._seq}"
         self._seq += 1
         self.objects[object_id] = {"path": path, "body": body, "hash": h, "rev": rev}

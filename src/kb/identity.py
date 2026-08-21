@@ -35,6 +35,7 @@ from kb.events import (
     EventType,
     SourceDeletion,
     SourceObservation,
+    is_canonical_hash,
 )
 from kb.registry.models import Document, DocumentStatus
 from kb.registry.store import Registry
@@ -553,6 +554,18 @@ class IdentityEngine:
 
     def _hash_of(self, obs: SourceObservation) -> str:
         if obs.content_hash:
+            if not is_canonical_hash(obs.content_hash):
+                # Refuse rather than fork the content-object namespace. A
+                # provider-native hash here would mean the same bytes from two
+                # sources get two content objects and two sets of artifacts,
+                # which is the one failure this platform exists to prevent.
+                raise ValueError(
+                    f"connector reported a non-canonical content hash for "
+                    f"{obs.path!r}: {obs.content_hash[:24]!r}. Identity must use a "
+                    "canonical algorithm (see kb.events.canonical_hash); a "
+                    "provider-native hash may inform change detection but must "
+                    "never key a content object."
+                )
             return obs.content_hash
         if self.hasher is None:
             raise ValueError(

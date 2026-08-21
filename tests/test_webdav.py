@@ -311,3 +311,130 @@ def test_deletion_is_detected_by_absence_from_the_snapshot(wired):
     doc = r.s.get(Document, doc_id)
     assert doc.status == "deleted"
     assert r.artifacts_for_document(doc), "tombstone keeps its intelligence"
+
+
+def test_the_same_bytes_from_nfs_and_webdav_are_processed_once(tmp_path):
+    """The requirement that motivated this platform.
+
+    A document sitting on a local NFS mount *and* in OpenCloud must be
+    extracted, summarised and embedded exactly once. This is the property no
+    other self-hostable tool has: RAGFlow keys derived work on
+    (kb_id, connector_id, source_id), so the same PDF in two places is
+    embedded twice.
+    """
+    from kb.connectors.local_folder import LocalFolderConnector
+    from kb.events import EventType
+    from kb.registry.store import Registry, create_database
+    from kb.sync import SyncService
+
+    body = b"Series B term sheet. Valuation 40M pre-money.\n"
+
+    # Source 1: an NFS mount, indexed as a plain directory.
+    nfs = tmp_path / "nfs"
+    (nfs / "Finance").mkdir(parents=True)
+    (nfs / "Finance" / "term-sheet.pdf").write_bytes(body)
+
+    # Source 2: the same document, already filed in OpenCloud.
+    server = FakeServer()
+    server.put("/Investors/2026/term-sheet.pdf", fileid="00991", etag="e1", body=body)
+
+    _, sf = create_database(f"sqlite:///{tmp_path/'kb.db'}")
+    svc = SyncService(sf)
+
+    local = LocalFolderConnector(nfs)
+    svc.register(local, "nfs", "NFS share")
+    first = svc.sync(local, "nfs")
+    assert first.counts == {EventType.CREATED.value: 1}
+    doc_a = first.of_type(EventType.CREATED)[0]
+    assert first.processed[doc_a.document_id].computed == ["extract_text", "summary"]
+
+    cloud = server.connector()
+    svc.register(cloud, "opencloud", "OpenCloud")
+    second = svc.sync(cloud, "opencloud")
+
+    # A distinct document — different provider, different path, its own identity.
+    doc_b = second.of_type(EventType.CREATED)[0]
+    assert doc_b.document_id != doc_a.document_id
+    # ...but the platform recognised the bytes and reused every artifact.
+    assert EventType.DUPLICATE_LINKED in {e.type for e in second.events}
+    assert second.processed[doc_b.document_id].computed == []
+    assert second.processed[doc_b.document_id].reused == ["extract_text", "summary"]
+
+    # One content object, one set of artifacts, reachable from both documents.
+    with sf() as s:
+        r = Registry(s)
+        from kb.registry.models import Document
+
+        a = s.get(Document, doc_a.document_id)
+        b = s.get(Document, doc_b.document_id)
+        assert a.current_version.content_hash == b.current_version.content_hash
+        ids_a = {art.id for art in r.artifacts_for_document(a)}
+        ids_b = {art.id for art in r.artifacts_for_document(b)}
+        assert ids_a == ids_b and len(ids_a) == 2
+
+
+def test_opencloud_is_recognised_as_id_bearing():
+    """OpenCloud/oCIS expose oc:fileid on the /dav/spaces endpoint.
+
+    The id embeds the space (`storageid$spaceid!opaqueid`), so it is durable
+    within a space and mints afresh across one — cross-space MOVE is refused by
+    both storage drivers. Hash pairing covers that boundary.
+    """
+    caps = FakeServer().connector(flavor="opencloud").capabilities
+    assert caps.stable_object_id is True
+    assert caps.change_feed is False
+
+
+def test_a_provider_native_hash_is_refused_not_stored(tmp_path):
+    """Identity must never be keyed on a provider's own hash algorithm.
+
+    Dropbox reports a 4 MiB block-tree of SHA-256 digests; Graph offers only
+    quickXorHash; Nextcloud's oc:checksums may be SHA1 or MD5. Any of those
+    landing in content_objects.content_hash would fork the namespace, so the
+    same bytes from two providers would get two content objects and two sets of
+    artifacts — defeating the whole point.
+    """
+    import pytest
+
+    from kb.events import Capabilities, ChangeBatch, SourceObservation
+    from kb.registry.store import create_database
+    from kb.sync import SyncService
+
+    class BadConnector:
+        kind = "bad"
+
+        @property
+        def capabilities(self):
+            return Capabilities(
+                stable_object_id=True, change_feed=True, hash_without_download=True
+            )
+
+        def list_changes(self, cursor=None):
+            return ChangeBatch(
+                observations=[
+                    SourceObservation(
+                        path="/a.pdf",
+                        name="a.pdf",
+                        source_object_id="id:1",
+                        size=4,
+                        etag="rev1",
+                        # A bare Dropbox-style digest, with no algorithm tag.
+                        content_hash="a1b2c3d4e5f6",
+                    )
+                ],
+                cursor={"c": 1},
+            )
+
+        def get_object(self, oid): return None
+        def get_content(self, oid): return b"data"
+        def get_metadata(self, oid): return {}
+        def get_permissions(self, oid): return None
+        def resolve_path(self, oid): return "/a.pdf"
+
+    _, sf = create_database(f"sqlite:///{tmp_path/'kb.db'}")
+    conn = BadConnector()
+    svc = SyncService(sf)
+    svc.register(conn, "bad", "bad")
+
+    with pytest.raises(ValueError, match="non-canonical content hash"):
+        svc.sync(conn, "bad")

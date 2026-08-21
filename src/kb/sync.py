@@ -5,7 +5,6 @@ This is the only place the three layers meet, and it stays small on purpose.
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -17,6 +16,7 @@ from kb.events import (
     DocumentEvent,
     SourceObservation,
     addressing_key,
+    canonical_hash,
 )
 from kb.identity import IdentityEngine
 from kb.processing import ProcessingResult, ProcessingService
@@ -78,7 +78,7 @@ class SyncService:
 
             def hasher(obs: SourceObservation) -> str:
                 key = addressing_key(caps, obs.source_object_id, obs.path)
-                return hashlib.sha256(connector.get_content(key)).hexdigest()
+                return canonical_hash(connector.get_content(key))
 
             engine = IdentityEngine(registry, source_id, caps, hasher=hasher)
             events = engine.apply(batch)

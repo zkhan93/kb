@@ -11,10 +11,49 @@ Connectors depend on this module. They depend on nothing else in the platform.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any
+
+# ---------------------------------------------------------------------------
+# Content hashing
+#
+# Every hash that reaches the registry is namespaced by its algorithm, because
+# providers do not agree on one. Dropbox's `content_hash` is a 4 MiB block-tree
+# of SHA-256 digests, not flat SHA-256; Graph offers only `quickXorHash`;
+# Nextcloud's `oc:checksums` may be SHA1, MD5 or ADLER32 and is client-supplied.
+#
+# Without a namespace those all land in one primary key, and the same bytes
+# arriving from two providers produce two content objects — silently defeating
+# the one property this platform exists to provide. The prefix makes that
+# collision impossible to write by accident.
+#
+# The rule: identity is always the CANONICAL hash. A cheap provider hash is a
+# change-detection *hint*, never identity — the same discipline as etags.
+# ---------------------------------------------------------------------------
+
+CANONICAL_HASH_ALGORITHM = "sha256"
+
+#: Algorithms we accept as identity. A provider-specific hash is deliberately
+#: absent: it may inform change detection, but must never key a content object.
+CANONICAL_ALGORITHMS = frozenset({CANONICAL_HASH_ALGORITHM})
+
+
+def namespaced_hash(hexdigest: str, algorithm: str = CANONICAL_HASH_ALGORITHM) -> str:
+    """Tag a bare digest with the algorithm that produced it."""
+    return f"{algorithm}:{hexdigest}"
+
+
+def canonical_hash(data: bytes) -> str:
+    return namespaced_hash(hashlib.sha256(data).hexdigest())
+
+
+def is_canonical_hash(value: str) -> bool:
+    algorithm, _, digest = value.partition(":")
+    return bool(digest) and algorithm in CANONICAL_ALGORITHMS
+
 
 # ---------------------------------------------------------------------------
 # Capabilities — what a provider can actually do.
@@ -105,7 +144,12 @@ class SourceObservation:
     """Provider version marker: Dropbox `rev`, Graph `cTag`, WebDAV `ETag`.
     Changes when content changes. Cheap proxy for "do I need to re-hash?"."""
     content_hash: str | None = None
-    """Set when the connector could obtain it. May be absent on tier 2/3."""
+    """A CANONICAL, namespaced hash (see `canonical_hash`), or None.
+
+    A connector may only fill this in if it can produce the canonical algorithm.
+    Reporting a provider-native hash here is a bug the identity engine rejects
+    rather than tolerates — it would fork the content-object namespace and
+    silently break cross-provider reuse."""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from kb.events import Capabilities, ChangeBatch, SourceObservation
+from kb.events import Capabilities, ChangeBatch, SourceObservation, namespaced_hash
 
 _HASH_CHUNK = 1024 * 1024
 
@@ -72,7 +72,7 @@ class LocalFolderConnector:
         key = (str(p), st.st_size, st.st_mtime_ns)
         content_hash = self._hash_memo.get(key)
         if content_hash is None:
-            content_hash = sha256_file(p)
+            content_hash = namespaced_hash(sha256_file(p))
             self._hash_memo[key] = content_hash
         return SourceObservation(
             path=self._rel(p),
