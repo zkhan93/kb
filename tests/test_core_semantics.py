@@ -15,6 +15,8 @@ genuinely are plugins.
 
 from __future__ import annotations
 
+import pytest
+
 from kb.events import EventType
 from kb.registry.models import Document, DocumentStatus
 
@@ -208,3 +210,59 @@ def test_repeated_syncs_do_not_accumulate_event_log_noise(env):
     r = env.registry()
     logged = [e.event_type for e in r.events_for(doc_id)]
     assert logged == [EventType.CREATED.value], f"log should hold only history, got {logged}"
+
+
+def test_an_empty_listing_never_wipes_the_corpus(env):
+    """A transient empty listing must cost a sync cycle, not the corpus.
+
+    Every scan-based sync engine either has this guard or has had this outage.
+    Onyx #1161 records 976 documents deleted when a network connection dropped;
+    FSCrawler swallows a listing failure and feeds the partial result straight
+    into a deletion decision. We had the same bug.
+    """
+    from kb.events import ChangeBatch
+    from kb.identity import SuspiciousDeletionError
+
+    for n in range(30):
+        env.write(f"Finance/doc{n}.txt", f"investor document {n}")
+    assert env.sync().counts == {EventType.CREATED.value: 30}
+
+    # A mount not ready, an auth blip, a provider returning 200 with no items.
+    env.connector.list_changes = lambda cursor=None: ChangeBatch(
+        observations=[], deletions=[], cursor={"scanned": "x"}, is_full_snapshot=True
+    )
+    with pytest.raises(SuspiciousDeletionError, match="no observations at all"):
+        env.sync()
+
+    # Nothing was committed: the corpus and the cursor are untouched.
+    r = env.registry()
+    assert len(r.active_documents("local-test")) == 30
+
+
+def test_a_plausible_bulk_deletion_is_refused_until_confirmed(env):
+    """Even a non-empty listing cannot delete most of the corpus by surprise."""
+    from kb.identity import SuspiciousDeletionError
+
+    for n in range(30):
+        env.write(f"docs/doc{n}.txt", f"body {n}")
+    env.sync()
+
+    for n in range(25):
+        (env.root / "docs" / f"doc{n}.txt").unlink()
+    with pytest.raises(SuspiciousDeletionError, match="limit 25%"):
+        env.sync()
+
+    r = env.registry()
+    assert len(r.active_documents("local-test")) == 30, "refused, so nothing changed"
+
+
+def test_a_small_deletion_still_works(env):
+    """The guard must not block ordinary deletions."""
+    for n in range(30):
+        env.write(f"docs/doc{n}.txt", f"body {n}")
+    env.sync()
+
+    (env.root / "docs" / "doc0.txt").unlink()
+    (env.root / "docs" / "doc1.txt").unlink()
+    report = env.sync()
+    assert report.counts[EventType.DELETED.value] == 2

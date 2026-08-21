@@ -25,6 +25,7 @@ so this degradation is a tested, understood behaviour rather than a surprise.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Callable
 
 from kb.events import (
@@ -37,6 +38,71 @@ from kb.events import (
 )
 from kb.registry.models import Document, DocumentStatus
 from kb.registry.store import Registry
+
+class SuspiciousDeletionError(RuntimeError):
+    """A batch would delete an implausible share of the corpus, so we refused.
+
+    Raising aborts the whole pass, which means the cursor is not advanced and
+    the batch is retried. That is the correct failure mode: a transient empty
+    or truncated listing must cost us a sync cycle, never the corpus.
+
+    This is not hypothetical. Onyx #1161 records 976 documents deleted when a
+    network connection dropped mid-crawl, and FSCrawler swallows a listing
+    failure and feeds the partial result straight into a deletion decision.
+    Every scan-based sync engine either has this guard or has had this outage.
+    """
+
+
+@dataclass(frozen=True)
+class DeletionGuard:
+    """Bounds on how much one batch may delete.
+
+    Checked *after* move pairing, so a folder move that legitimately empties
+    one subtree does not trip it — only genuine unexplained absence counts.
+    """
+
+    allow_empty_snapshot: bool = False
+    """A full snapshot with zero observations is almost always a failed
+    listing, not an emptied source. Requires an explicit opt-in."""
+    min_corpus_for_empty_snapshot: int = 5
+    """Below this, an empty snapshot is unremarkable — deleting the only file
+    in a source genuinely does leave it empty."""
+    max_deletion_fraction: float = 0.25
+    """Refuse a batch deleting more than this share of the live corpus."""
+    min_corpus_for_fraction: int = 20
+    """Below this many documents the fraction is meaningless, so skip it —
+    deleting 2 of 3 files in a small source is ordinary."""
+
+    def check(
+        self, deleting: int, corpus: int, *, saw_observations: bool, is_full_snapshot: bool
+    ) -> None:
+        if deleting == 0:
+            return
+        # The empty-listing check applies ONLY to full snapshots. A delta batch
+        # carrying nothing but deletions is entirely normal — that is what a
+        # change feed looks like when the only news is that a file is gone.
+        if (
+            is_full_snapshot
+            and not saw_observations
+            and not self.allow_empty_snapshot
+            and corpus >= self.min_corpus_for_empty_snapshot
+        ):
+            raise SuspiciousDeletionError(
+                f"refusing to delete {deleting} document(s): the source reported a "
+                "full snapshot with no observations at all, which is far more "
+                "likely to be a failed listing than an emptied source. Pass "
+                "DeletionGuard(allow_empty_snapshot=True) if the source really is empty."
+            )
+        if corpus >= self.min_corpus_for_fraction:
+            fraction = deleting / corpus
+            if fraction > self.max_deletion_fraction:
+                raise SuspiciousDeletionError(
+                    f"refusing to delete {deleting} of {corpus} documents "
+                    f"({fraction:.0%} of the source, limit "
+                    f"{self.max_deletion_fraction:.0%}). Re-run to confirm, or raise "
+                    "max_deletion_fraction if this really is a bulk deletion."
+                )
+
 
 Hasher = Callable[[SourceObservation], str]
 """Supplied by the sync service: fetch the object's bytes and return a hash.
@@ -54,11 +120,13 @@ class IdentityEngine:
         source_id: str,
         capabilities: Capabilities,
         hasher: Hasher | None = None,
+        deletion_guard: DeletionGuard | None = None,
     ) -> None:
         self.r = registry
         self.source_id = source_id
         self.caps = capabilities
         self.hasher = hasher
+        self.guard = deletion_guard or DeletionGuard()
 
     # -- public -----------------------------------------------------------
 
@@ -91,14 +159,18 @@ class IdentityEngine:
         # Phase 2 — which known documents are no longer present?
         absent = self._absent_documents(batch, matched)
 
-        # Phase 3 — pair vanished against new by content hash. This is the
-        # heuristic move detection, and it must run before we emit any
-        # deletes or creates.
-        if not self.caps.stable_object_id:
-            paired, absent, unresolved = self._pair_moves(absent, unresolved)
-            for doc, obs in paired:
-                events.extend(self._apply_location(doc, obs, forced=True))
-                self.r.touch(doc)
+        # Phase 3 — pair vanished against new by content hash.
+        #
+        # Runs for EVERY provider, not just those without stable ids. Stable
+        # ids are container-scoped on every provider we target — SharePoint per
+        # drive, Dropbox per namespace, OpenCloud per space — so a move across
+        # that boundary arrives as an unrelated delete plus create with no
+        # correlation key. Hash pairing is the only thing that recovers it.
+        # It also catches out-of-band moves made behind the provider's back.
+        paired, absent, unresolved = self._pair_moves(absent, unresolved)
+        for doc, obs in paired:
+            events.extend(self._apply_location(doc, obs, forced=True))
+            self.r.touch(doc)
 
         # Phase 4 — reconcile the documents we recognised.
         for doc, obs in matched.values():
@@ -108,7 +180,15 @@ class IdentityEngine:
         for obs in unresolved:
             events.extend(self._create_or_restore(obs))
 
-        # Phase 6 — everything still unaccounted for is gone.
+        # Phase 6 — everything still unaccounted for is gone. Checked here,
+        # after pairing, so only genuine unexplained absence counts.
+        if absent:
+            self.guard.check(
+                deleting=len(absent),
+                corpus=len(self.r.active_documents(self.source_id)),
+                saw_observations=bool(files),
+                is_full_snapshot=batch.is_full_snapshot,
+            )
         for doc in absent:
             events.append(self._delete(doc))
 
@@ -186,16 +266,30 @@ class IdentityEngine:
         self, absent: list[Document], unresolved: list[SourceObservation]
     ) -> tuple[list[tuple[Document, SourceObservation]], list[Document], list[SourceObservation]]:
         by_hash: dict[str, list[Document]] = defaultdict(list)
+        candidate_sizes: set[int] = set()
         for doc in absent:
             ver = doc.current_version
             if ver is not None:
                 by_hash[ver.content_hash].append(doc)
+                if ver.size is not None:
+                    candidate_sizes.add(ver.size)
 
         paired: list[tuple[Document, SourceObservation]] = []
         still_unresolved: list[SourceObservation] = []
         claimed: set[str] = set()
 
         for obs in sorted(unresolved, key=lambda o: o.path):
+            # Size pre-filter: no vanished document has this many bytes, so no
+            # hash can match. Skips fetching and hashing every new file, which
+            # on a first-sync-after-restore would mean the whole corpus.
+            if (
+                obs.content_hash is None
+                and obs.size is not None
+                and candidate_sizes
+                and obs.size not in candidate_sizes
+            ):
+                still_unresolved.append(obs)
+                continue
             h = obs.content_hash or (self.hasher(obs) if self.hasher else None)
             candidates = by_hash.get(h or "", [])
             match = next((d for d in candidates if d.document_id not in claimed), None)
@@ -256,7 +350,11 @@ class IdentityEngine:
                     source_id=self.source_id,
                     path=rebased,
                     previous_path=previous,
-                    detail={"cause": "ancestor folder moved", "derived_artifacts": "retained"},
+                    detail={
+                        "cause": "ancestor folder moved",
+                        "derived_artifacts": "retained",
+                        "identity": "authoritative",
+                    },
                 )
             )
 
@@ -325,7 +423,12 @@ class IdentityEngine:
                 source_id=self.source_id,
                 path=obs.path,
                 previous_path=previous_path,
-                detail={"derived_artifacts": "retained"},
+                detail={
+                    "derived_artifacts": "retained",
+                    # Whether identity was looked up or guessed. ManifoldCF's
+                    # lesson: never let identity be unconstrained and unrecorded.
+                    "identity": "authoritative" if not forced else "inferred",
+                },
             )
         ]
 
