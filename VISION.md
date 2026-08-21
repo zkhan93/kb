@@ -18,7 +18,13 @@ Documents live scattered across storage providers — Dropbox, SharePoint, Confl
 
 The near-empty quadrant — and our product — is: **self-hosted + source-agnostic + durable identity + AI enrichment as plugins.**
 
-One occupant, found by research: **Atolio** genuinely ships self-hosted and
+The axis that is genuinely empty is **durable identity and history** — absent
+from every product surveyed, self-hosted or not, verified by schema enumeration.
+Self-hosted + source-agnostic is *not* empty: Atolio, Elastic and Vectara all
+occupy it. So the defensible positioning is **self-hosted + durable identity +
+history as a first-class surface**.
+
+One occupant of the deployment quadrant, found by research: **Atolio** genuinely ships self-hosted and
 air-gapped, with no content egress and customer-supplied models. But it publishes
 *nothing* on identity, rename/move semantics, or history, and its AWS Marketplace
 floor is **$10,000/month**. The deployment boundary being someone's entire

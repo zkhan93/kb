@@ -5,7 +5,22 @@ solved commercial problem? Evidence from vendor docs, pricing pages, changelogs 
 announcements. Everything below is cited; anything not verifiable from a primary source is marked
 `unverified`.
 
-Date of survey: **August 2026**.
+Date of survey: **August 2026**. Read §6 first if you want the answers; §1–5 are the evidence.
+
+## Bottom line
+
+| Claim under test | Finding |
+|---|---|
+| Durable identity across rename/move is solved commercially | **No — by anyone.** Glean is alone in publishing an identity *contract*, and it delegates it to the integrator with a URL-hash fallback that breaks on move. Vertex/Gemini removed the version guard Cloud Search had. Vectara actively re-creates on rename. Dash does not even use Dropbox's own `file_id`. |
+| Document history (past versions, past locations) exists as a product | **No — verified absent by schema enumeration** on Microsoft, Google and AWS, and absent from all others. Source systems have it; it stops at the index boundary in every case. |
+| Commercial SaaS is source-agnostic + enrichment but not self-hosted | **Wrong.** **Atolio** ships self-hosted, on-prem and **air-gapped** (Helm/OpenShift) with self-hosted open-weight models. Elastic is fully self-hostable, unbundled. Vectara sells on-prem at $500k/yr. |
+| Connectors are a maintenance treadmill | **Yes, heavily documented.** 91% of Airbyte's 598 sources are unmaintained by Airbyte; AWS retreated from 32 connectors to 7; Google archived its connector SDK; Elastic runs ~3.5 PRs/day on 32 connectors with a documented *"silent overwrites"* 52%-data-loss bug. |
+| The market is growing | **Barbell.** One inflating leader (Glean, $7.2B, ARR $100M→$300M in 15 months); six workplace-search acquisitions in 24 months, **every acquirer a suite vendor**; five hyperscaler search products closed or dead since 2024. |
+| Platforms are absorbing the category | **Largely yes.** Microsoft indexes connector content **free** with an M365 licence and ships ~85 connectors including to Drive/Dropbox/Box; Atlassian **bundled Rovo into every seat**; Dropbox is dissolving Dash into its base product having never disclosed a dollar of Dash revenue. |
+
+**Net:** the *search* problem is solved and being commoditised to zero marginal price. The *self-hosted*
+problem is solved at $120k–$500k/yr. **The durable-identity-and-history problem is solved by nobody — and
+§6/F3 argues hard that this may be because nobody has ever paid for it.**
 
 ---
 
@@ -762,3 +777,468 @@ books Dash as a margin cost.
 **B3 answered directly: confirmed — neither Dropbox Dash nor Box AI offers any on-prem or no-egress
 deployment.** Dash is affirmatively multi-tenant and US-only; Box's AI subsystem is excluded from its own
 customer-key and residency controls until 2027 at the earliest.
+
+---
+
+## 5. Cross-cutting: connector economics, market signal, absorption
+
+### 5A. Is the connector treadmill real? Yes — the industry has built machinery for giving up
+
+**The strongest evidence is structural, not rhetorical: every mature vendor has an abandonment pipeline.**
+
+- **Airbyte, measured directly from the OSS registry (2026-08-21):** **598 source connectors, 56
+  destinations — 59 `certified` vs 539 `community`.** **91% of Airbyte's source catalogue is not
+  maintained by Airbyte.** (`https://connectors.airbyte.com/files/registries/v0/oss_registry.json`.)
+  Support tiers spell it out: Marketplace connectors *"Are maintained by Airbyte's community members. Are
+  not maintained by Airbyte. Are not covered by Airbyte support SLAs"*
+  ([support levels](https://docs.airbyte.com/integrations/connector-support-levels)), and Archived exists
+  because *"This is typically due to low use and/or lack of maintenance from the Community. This is
+  necessary to ensure that the Connector Catalog maintains a minimum level of quality."*
+  [connector-archive](https://github.com/airbytehq/connector-archive) holds **35 directories** and states
+  *"This repository is not actively maintained, and will not accept issues or pull requests."*
+  Archival is still manual two years on:
+  [issue #41296](https://github.com/airbytehq/airbyte/issues/41296), opened 2024-07-09, **still open** —
+  *"Automatically Archive Connectors not in registry"*, motivating example
+  *"Source-datadog has not been receiving updates for a year."*
+  Airbyte also runs a standing epic, [#24445](https://github.com/airbytehq/airbyte/issues/24445),
+  *"[Roadmap] [Epic] Automatic Management of Connector Breaking Change Releases."*
+- **The best single quotable case: AWS retreated from 32 connectors to 7 and told customers to build the
+  rest.** *"Native connectors | Kendra: 32+ connectors | BMKB: 7 connectors"*, with the advice that for the
+  missing ~25 *"the recommended approach is to export content to Amazon S3 and configure an S3 data source
+  in BMKB"* via a custom Lambda/Step Functions/EventBridge pipeline that *"replicates the periodic sync
+  behavior of Kendra connectors"*
+  ([kendra-availability-change](https://docs.aws.amazon.com/kendra/latest/dg/kendra-availability-change.html)).
+- **Google archived the Cloud Search connector SDK** — *"This repository was archived by the owner on May
+  15, 2025. It is now read-only"* ([connector-sdk](https://github.com/google-cloudsearch/connector-sdk)).
+  No blog; the archival is the announcement.
+- **Elastic discontinued its entire managed connector fleet at 9.0** (§4.1) — a cost transfer, not a fix.
+- **Singer/Meltano: abandonment as the default state.** singer-io has **185 repos, 40 with no push in 12
+  months, 6 archived**. Meltano Hub still cannot mark a tap dead
+  ([hub#247](https://github.com/meltano/hub/issues/247), open since 2022-05-20), and
+  [hub#998](https://github.com/meltano/hub/issues/998) — *"Remove tap-amazon-mws after April 2024 when API
+  is deprecated"* — has been **open since 2022-11-02**. A tap for an API dead two years is still listed.
+- **Published cost arithmetic.** Merge.dev models one integration at **150 hours to build, 300 hours/year
+  of engineer maintenance, 150 support tickets/year** ≈ **~$50,000 for one integration**, range
+  *"$50,000 to $150,000 per year"* ([merge.dev](https://www.merge.dev/blog/cost-of-api-integrations);
+  page undated, `unverified` date). **The load-bearing ratio: annual maintenance is 2× the one-time
+  build, forever, per connector.** Airbyte cites *"44% of data engineers time is spent maintaining
+  in-house pipelines"* ([airbyte.com](https://airbyte.com/blog/1-0-long-tail), 2024-09-24; the underlying
+  study is not identified — `unverified`). Nango's investor reports *"Nango's own customers were spending
+  30-40% of their engineering cycles on integration work before switching"*
+  ([gradient.com](https://www.gradient.com/blog/posts/nango-integration-infrastructure-ai-agents/),
+  2026-03-23) — vendor-sourced via investor, not independent. **Nango's own blog posts contain zero
+  concrete numbers** despite their reputation.
+- **Breakage, dated and documented. Best case: Elastic's Jira connector, four releases chasing one
+  Atlassian change.** 9.2.0 *"Updated the Jira connector to use the new `/rest/api/3/search/jql` endpoint"*
+  → broke every Jira Data Center below v10
+  ([issue #4058](https://github.com/elastic/connectors/issues/4058), 2026-06-09,
+  *"Any sync against an affected Jira Data Center instance will fail"*) → 9.3.6 *"now falls back to the
+  deprecated `rest/api/2/search` endpoint"*, i.e. **Elastic is deliberately maintaining a deprecated
+  upstream endpoint** → still an open known issue across a dozen version ranges.
+  Airbyte's stream is continuous: **#82734** (2026-07-24) *"[Critical] [source-productboard] v1 API
+  retired, connector broken"* — fix required **removing 8 streams with no v2 equivalent**;
+  **#76483** (2026-04-21, open) Facebook Marketing *"API deprecation - upgrade connector to v24.0+ before
+  June 9, 2026"*; **#50850/#50973** (Jan 2025) one Meta API deprecation hitting two connectors.
+- **The failure mode that matters most for a document index is silent, not loud.**
+  [elastic/connectors#4222](https://github.com/elastic/connectors/issues/4222) (2026-07-18, open):
+  SharePoint list GUIDs are unique only per site collection → id collisions → **"silent overwrites", 52%
+  data loss observed with zero error reporting.** Elastic's GitHub connector known issue: *"GitHub
+  connector syncs can succeed while indexing little or no data"* because *"Page-level fetch failures were
+  caught by a broad `except Exception`, logged as a warning, and swallowed."*
+  [#3994](https://github.com/elastic/connectors/issues/3994) (open): *"When a site is skipped, its drive
+  delta links are never consumed—so drive item deletions/modifications are silently lost."*
+  Onyx shows the same modes at small scale (34 open connector issues / 423 total), including
+  *"Indexing silently stops forever for connectors with `refresh_freq >= 1 hour`"* (#14064).
+- **Job listings confirm it is a permanent cost centre, not a project.** Glean runs a dedicated Connectors
+  org with its own management *and its own PM*: *Tech Lead Manager, Connectors*
+  ([req](https://job-boards.greenhouse.io/gleanwork/jobs/4388073005), updated 2026-07-10) and
+  *Product Manager, Connectors* ([req](https://job-boards.greenhouse.io/gleanwork/jobs/4629292005)),
+  both Bangalore while core platform is SF — cost-optimised sustained maintenance.
+  **A dedicated PM for connectors is the single strongest signal in this survey that connectors never stop
+  costing money.** Negative finding worth keeping honest: Onyx has 4 open roles and none is a connector
+  role despite 34 open connector bugs — smaller vendors absorb the treadmill into generalist engineering,
+  which is the same cost wearing a different hat.
+- **Hypothesis not supported:** no evidence Unstructured.io dropped source connectors; its only
+  deprecations are SDK-surface.
+
+### 5B. Market signal — growing at the top, consolidating in the middle, dying at the tail
+
+| Company | Status | Evidence |
+|---|---|---|
+| **Glean** | leader, inflating | $150M Series F at **$7.2B**, 2025-06-10; *"Since early 2024, Glean has raised $610M and grown its valuation from $2.2B to $7.2B"*; ARR $100M → $200M (2025-12-08) → **$300M (2026-05-28), "tripled revenue in 15 months"** ([glean.com/press](https://www.glean.com/press)) |
+| **Hebbia** | alive | $130M Series B, 2024-07, **$700M valuation on $13M ARR, profitable** ([hebbia.com](https://www.hebbia.com/blog/hebbia-raises-usd130m-series-b)) |
+| **Onyx** (ex-Danswer, YC) | alive, OSS | $10M seed, 2025-03-12, Khosla + First Round ([onyx.app](https://onyx.app/blog/seed-round)); 20k stars, "40+ integrated tools" |
+| **Atolio** | alive, niche | $24M total, 2025-09-08; USAF SBIR $1.25M (2025-12-01); Carahsoft (2026-03-26) |
+| **Sana** | **acquired** | Workday, **$1.1B**, completed 2025-11-04 ([newsroom](https://newsroom.workday.com/2025-11-04-Workday-Completes-Acquisition-of-Sana)) — rationale: Workday becomes *"the new front door for work"* |
+| **Dashworks** | **acquired** | HubSpot, closed 2025-05-01 ([hubspot](https://www.hubspot.com/company-news/hubspot-to-acquire-dashworks)); folded into Breeze AI |
+| **Carbon.ai** | **acquired + killed** | Perplexity, 2024-12-18 ([perplexity](https://www.perplexity.ai/hub/blog/welcoming-carbon-to-the-perplexity-team)); **4 employees**, *"native integrations with over 20 data connectors"* |
+| **Qatalog** | **acquired** | ClickUp, 2025-11-12 (secondary source only, `unverified`) |
+| **Sinequa** | **acquired**, operating | ChapsVision, 2024-11-18, alongside **US$90M** raise ([sinequa](https://www.sinequa.com/company/press/chapsvision-strengthens-ai-capabilities-with-sinequa-acquisition-and-completes-new-us90m-funding-round/)); merging into ArgonOS |
+| **Onna** | **acquired**, pivoted out | Reveal, 2024-05-07 — repositioned into eDiscovery |
+| **Attivio** | **acquired**, product gone | ServiceNow, 2019-10-23 → ServiceNow AI Search |
+| **Graphlit** | **winding down** | July 2026 (§2.8) |
+| **Coveo** (TSX: CVO) | public, compressing | FY2026: core SaaS subscription **+13% to $37.4M**, total **+8% to $38.5M**, net loss $5.8M; market cap **~$291M**; **commerce ≈60% of new bookings** — its growth has drifted out of workplace search into product discovery. Figures from IR release snippets — verify on SEDAR+ before quoting |
+| **Needle** | **pivoted out** | now sells *"AI agents for revenue teams"* in Slack |
+| **Fivetran + dbt Labs** | **merged** | all-stock, agreed 2025-10-13, **completed 2026-06-01**, combined ~**$600M ARR** ([fivetran](https://www.fivetran.com/press/fivetran-dbt-labs-complete-merger-to-create-the-data-infrastructure-for-trusted-ai-agents)) |
+| **Elastic → Jina AI** | acquired | 2025-10-09 ([elastic](https://www.elastic.co/blog/elastic-jina-ai)) — note the direction: **Elastic bought retrieval quality while shutting down its connector fleet** |
+
+**Verdict on the market: a barbell.** Capital concentrates in one leader (Glean: $610M raised since early
+2024, ARR tripling). The middle gets bought — **six verified acquisitions of workplace-search/knowledge
+companies in 24 months, and every acquirer is a suite vendor** (Workday, HubSpot, ClickUp, Perplexity,
+Reveal, ChapsVision), **not another search vendor.** The exit path for a search startup is now "become a
+feature of a suite." The infrastructure layer consolidates outright (Fivetran + dbt). The tail pivots
+rather than dies loudly. **Verified acquisition value from Sana alone (~$1.1B) exceeds all visible primary
+funding into the category over the same period (~$380M).**
+
+### 5C. Failures and retirements — the graveyard is the evidence
+
+- **Elastic Workplace Search** — retired; notice 15-Apr-2025, gone in 9.0, EOS 15-Jul-2027. Killed by
+  being built *outside* Elasticsearch (§4.1). Its replacement, Search Applications, never reached GA and
+  is now *"unavailable for new users."*
+- **Amazon Kendra** — maintenance mode 30-Jun-2026, closed to new customers 30-Jul-2026; successor has
+  **7 connectors instead of 32** (§3.8).
+- **Amazon Q Business** — *"no longer open to new customers"*, migrating to Amazon Quick, with an
+  AWS-documented ACL regression (§3.8). Any analysis treating Q Business as a live competitor is a year
+  stale.
+- **Amazon CloudSearch** — *"After careful consideration, we have made the decision to close new customer
+  access to Amazon CloudSearch, effective July 25, 2024"*
+  ([AWS blog](https://aws.amazon.com/blogs/big-data/transition-from-amazon-cloudsearch-to-amazon-opensearch-service/)).
+  **Three AWS search products closed to new customers in 24 months.**
+- **Microsoft Delve** — *"Delve was retired on December 16, 2024"*
+  ([retirement doc](https://learn.microsoft.com/en-us/sharepoint/delve-retirement)). Important nuance:
+  *"we're not changing or retiring anything on the services side"* — the UI died, the substrate did not.
+  Real data loss: *"Delve stores a limited set of Delve-specific data, such as list of users recently
+  viewed in Delve, Delve favorite documents, Delve favorite tags… These are retired together with Delve."*
+- **Google Cloud Search** — **NOT retired**; no notice exists. Operational, unmarketed, SDK archived
+  (§3.8). Do not overclaim this one.
+- **Swiftype** — Elastic, 2020-11-04: *"Signups on swiftype.com will be shut off soon"* and
+  *"Existing contracts will not be renewed"*
+  ([elastic blog](https://www.elastic.co/blog/migrating-from-swiftype-app-search-to-elastic-cloud)).
+  Trajectory: Swiftype App Search → Elastic App Search → deprecated 9.0 → EOS 2027.
+- **IBM Watson Discovery** — **ambiguous, do not call it dead.** Verified withdrawals cover only old
+  on-prem cartridges (CP4D 2.0.x withdrawn 2020-09-30; 4.6 EOS 2025-07-31). Strategic successor named as
+  **watsonx Discovery** (Elasticsearch-powered). No whole-product deprecation notice — `unverified`.
+- **Algolia enterprise search / NeuralSearch — not dead**, repositioned and gated to the Elevate tier;
+  docs updated 2026-06-16.
+
+**The pattern to argue from:** every hyperscaler's first-generation enterprise-search product is now
+closed or dead (CloudSearch 2024, Delve 2024, Workplace/App Search 2025, Kendra 2026, Q Business 2026),
+Google Cloud Search survives only because Google stopped investing in it — **and each replacement shipped
+with fewer connectors, with the vendors saying so in writing** (AWS 32→7; Elastic managed→self-hosted;
+Google SDK→archived; both AWS and Google now answering connector gaps with "bring an MCP server").
+**Nobody builds an abandonment pipeline for something that is cheap to keep.**
+Successor churn is itself a buyer risk: Elastic burned three abstraction layers in three years, AWS shipped
+Kendra → Q Business → Quick and retired the first two, Google renamed its platform twice in seven months.
+
+### 5D. Are the platforms absorbing the category? Largely yes — and this is the strongest threat
+
+- **Microsoft maintains connectors to its competitors' storage.** ~85 first-party Copilot connectors
+  include **Google Drive, Google Calendar, Dropbox, Box (partner), Egnyte, Salesforce, ServiceNow, Jira,
+  Confluence, Notion, Zendesk, S3, Workday**
+  ([gallery](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/connectors-gallery-microsoft)),
+  plus ~147 partner listings. And **connector indexing is free with an M365 licence.**
+- **Microsoft has stopped paying the treadmill and made the source vendors pay it instead.** Federated
+  connectors: *"Use Model Context Protocol (MCP) to fetch data in real time"*, *"Don't index external data
+  into Microsoft 365"*, *"Are read-only and can be audited in Microsoft Purview"*
+  ([federated connectors](https://learn.microsoft.com/en-us/microsoft-365/copilot/connectors/federated-connectors-overview),
+  2026-06-22) — ~60 federated sources already, with **partners submitting their own remote MCP servers for
+  Microsoft approval.**
+- **Google Gemini Enterprise: 100+ connectors, 70+ third-party**, including the entire Microsoft 365 estate
+  (SharePoint, OneDrive, Outlook, Teams, Entra ID, Dynamics) plus Box and Dropbox, and
+  *"You can connect your data sources using a custom Model Context Protocol (MCP) server"*
+  ([connectors intro](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/introduction-to-connectors-and-data-stores)).
+- **Atlassian Rovo is the clearest act of price destruction in the category:** ~70 connectors (SharePoint,
+  OneDrive, Drive, Gmail, Teams, Slack, Box, Dropbox, Notion, Figma, Salesforce, ServiceNow, Workday…)
+  ([rovo/connectors](https://www.atlassian.com/software/rovo/connectors)), **bundled into base licences at
+  no upfront cost from 2025-04-09**, metered by credits (25/seat/mo Standard, 70 Premium, 150 Enterprise)
+  ([billing](https://support.atlassian.com/subscriptions-and-billing/docs/managing-your-bill-for-rovo/)).
+  **Atlassian gave cross-source enterprise search away to every Jira/Confluence seat.**
+- **OpenAI ChatGPT Enterprise "company knowledge"** connects Slack, SharePoint, Drive, Gmail, GitHub,
+  HubSpot, Azure DevOps, Zendesk and *"respects existing permissions within connected apps"*
+  ([openai.com](https://openai.com/index/introducing-company-knowledge/); page 403s to automated fetch, so
+  the date is `unverified`).
+- **MCP is the mechanism that collapses the connector moat.** Announced 2024-11-25 with exactly the
+  treadmill's problem statement: *"Every new data source requires its own custom implementation, making
+  truly connected systems difficult to scale"*
+  ([anthropic.com](https://www.anthropic.com/news/model-context-protocol)). By 2026 it is the default
+  extensibility path for **all three hyperscalers** (Microsoft federated connectors, Google BYO-MCP,
+  AWS validated MCP integrations) — all of them accepting third-party-maintained servers in place of
+  connectors they would otherwise own.
+
+**Counter-evidence — why a third-party layer still gets bought.** The honest version is that the best
+counter-evidence is not vendor marketing but **the platforms' own admissions of permission and correctness
+regressions**: AWS documents that Quick migration means *"you lose the per-user and per-group access
+distinctions that Q Business enforced at the index level"*, that document-level ACLs exist for only **4 of
+25** sources, and that the ACL setting *"is permanent"*; Microsoft documents that incremental crawls
+*"Doesn't handle deletions"* and *"don't currently support processing of updates to permissions"*, and that
+federated connectors don't index at all (so cross-source ranking is structurally weaker); Google documents
+that ACL sync can lag content by **up to 7 days**. Glean's own comparison leans on exactly this —
+Glean *"All connectors automatically enforce source-system permissions"* vs Copilot
+*"Permissions depend on individual connectors"* requiring *"manual intervention"*, plus
+*"Multiple licensing layers"* ([glean vs copilot](https://www.glean.com/compare/glean-vs-copilot)).
+
+**But the counter-counter-evidence is strong and should not be soft-pedalled:** Microsoft maintains
+connectors into Google's and Box's estates, Google maintains connectors into Microsoft's, Atlassian gives
+it away with every seat, and all three now take vendor-maintained MCP servers for free. **The mixed-estate
+argument is being squeezed from both ends at zero or bundled marginal price.**
+
+---
+
+## 6. Direct answers to the brief
+
+### A. Who actually solves durable identity?
+
+**A1 — Nobody, and the evidence is unusually clean because it comes from vendor docs rather than
+inference.** Ranked by how much they even acknowledge the problem:
+
+1. **Glean** — the only *contract*: *"The id should be stable, meaning that the same document must keep the
+   same id across uploads."* It is an obligation on the integrator, with a URL-hash fallback that breaks on
+   move. Native connectors do classify *"moves/renames"* as updates. No statement that derived work
+   survives.
+2. **Google Cloud Search (legacy)** — the only real out-of-order protection ever shipped in this category
+   (`Item.version` lexical comparison, versioned deletes). **Google removed it in the successor.**
+3. **Elastic** — per-connector `_id` in code; stable-id connectors (Box, Drive, Dropbox, OneDrive) survive
+   a rename, path-keyed ones (GitLab, Directory, Oracle) are destroyed by it. **Not documented.**
+4. **Microsoft** — caller-supplied `id`, never described as immutable, *"You can use the primary key from
+   your data source as the item ID or derive it from one or more fields"*, no rename/move/tombstone
+   primitive, orphans swept at 28 days.
+5. **AWS** — global-per-index uniqueness, path-keyed in practice for S3, `BatchPutDocument` upsert
+   undocumented; rename = delete + insert.
+6. **Vertex/Gemini** — `id` "Immutable" but **no version field, no ETag, last writer wins**, and
+   `autoGenerateIds` explicitly warns *"IDs may not be consistent during multiple imports."*
+7. **Vectara** — actively hostile: *"the file name is used as the document ID"*, 409 on changed content.
+8. **Ragie** — external-id dedup plus Metadata Overlays; rename/move undocumented.
+9. **LlamaCloud, Graphlit, Atolio, Box, Dash** — silent. Dash is the most striking: it collects
+   *"document titles, links…"* and **does not use Dropbox's own `file_id`/`content_hash`/cursors even for
+   its own connector.**
+
+**No vendor in this survey binds identity to a provider-native immutable file id as a platform guarantee.
+Surviving a source-side rename is a connector-implementation accident everywhere.**
+
+**A2 — Real change-token delta sync is rarer than the marketing implies.**
+Genuine provider-delta implementations found: **Elastic's SharePoint Online connector** (`@odata.deltaLink`
+— and `DEVELOPING.md` admits *"The structure of the `sync_cursor` is connector dependent"*), and Drive's
+`changes.list` where a vendor chooses to use it. **Everything else is timestamp-diff polling or full
+re-crawl:** Glean (webhooks + 24h incremental crawl + 6h–28d full crawls; deletion notifications on only
+5 named connectors; Affinity full-crawl only), Ragie (4h fixed), LlamaCloud (6/12/24h only), Graphlit
+(30s–hours polling), Gemini Enterprise (30-minute floor, `STREAMING` *"not supported yet"*), AWS (mode
+taxonomy but *"Available sync mode features vary across data source connectors"* with no matrix),
+Microsoft (no matrix; incremental *"Doesn't handle deletions"* and no permission updates),
+Elastic (incremental *"will still fetch all data from the third-party data source"*; 10 of 32 full-only),
+Vectara (self-run crawler, content fingerprints), Dash (*"webhooks whenever appropriate"*).
+Atolio claims *"without full re-crawls"* but publishes no mechanism.
+
+**A3 — Not one vendor exposes document history as a product feature.** Verified by schema enumeration on
+Microsoft (`externalItem` has four properties), Google (all 29 version matches in the Discovery Engine
+discovery doc refer to *model* versions), and AWS (`_version` is a facetable string). Source systems have
+it (SharePoint version history, Drive revisions *"preserved for 30 days"*, S3 versioning) and **it stops at
+the index boundary in every case.** Nearest misses: Glean's Code Search diffs, and a Veeva connector that
+indexes a version *label*. **"Where has this file been, and what did it say before" is unoccupied.**
+
+### B. Self-hosting
+
+**B1 — precise taxonomy:**
+
+| Vendor | Deployment reality |
+|---|---|
+| **Atolio** | **True self-host, including on-prem and air-gapped.** *"on-premises with Red Hat OpenShift"*, *"Kubernetes you operate yourself, on-premise or air-gapped… deploy Atolio with Helm"* |
+| **Elastic** | **Self-hostable end to end** — connectors are *"a Python application that you must run on your own infrastructure"*, index is your Elasticsearch. Air-gapped Elasticsearch is supported generally; connector-specific air-gap guidance is not documented |
+| **LlamaCloud** | **Self-hosted Helm on K8s** (Enterprise plan + licence key) — **but requires an OpenAI/Azure OpenAI key; cannot be air-gapped** |
+| **Vectara** | VPC and on-prem offered, at $250K / $500K per year |
+| **Glean** | **BYOC only** — "cloud-prem": *"Glean deploys its tenant as a managed service in isolation within your own cloud environment"*, and *"Glean still operates in an isolated VPC controlled by Glean."* No on-prem, no air-gap |
+| **AWS Q/Kendra** | Index is a resource in the customer's own account/region — closest hyperscaler — but VPC config exists *"to index content stored in data sources running in your private cloud"*, not to relocate the index |
+| **Microsoft** | Cloud-only index in the tenant region; the on-prem Graph connector agent is a **crawler** — *"the data indexed through Microsoft 365 Copilot connectors is in the same location"* |
+| **Google** | Cloud-only index; Cloud Search's SDK ran in-customer but pushed to Google; VPC-SC is a perimeter and apps are *"made publicly accessible to the public internet"* by default |
+| **Ragie, Graphlit, Box AI, Dropbox Dash** | **SaaS only.** Dash is affirmatively *"multi-tenant"* and US-only |
+
+**B2 — real numbers.** Atolio publishes **$10,000/month** on AWS Marketplace (≈$120k/yr floor), with LLM
+tokens billed customer-to-provider outside the contract, plus a professional-services attach.
+Vectara publishes **VPC $250K/yr, on-prem $500K/yr**. Glean's BYOC has no list price; Vendr's 174-purchase
+dataset gives a **median $98,890/yr, range $29,880–$208,897**, with *"minimum user commitments, often
+starting around 100–250 users."* LlamaCloud self-host is Enterprise-plan, price on request (self-serve tops
+out at $500/mo + usage). Elastic self-managed publishes **no** price and gates Platinum to
+*"Existing customers only"*, pushing new self-managed buyers to Enterprise.
+**So the price of self-hosting in this market is roughly $100k–$500k/yr — which is precisely the gap.**
+
+**B3 — confirmed.** Neither **Dropbox Dash** nor **Box AI** offers any on-prem or no-egress option. Dash:
+*"Dash is a multi-tenant, Software as a Service application"* and *"currently Dash does not offer an option
+for data storage outside of the US."* Box: no such SKU exists, and its own AI subsystem is excluded from
+its customer-key controls — *"The vector store and search capability that power Box AI are not currently
+KeySafe-compliant"* — with in-region AI processing promised only *"to follow in 2027."*
+
+### C. Data handling — for a confidential investor corpus
+
+**C1.** Content leaves the customer boundary in every SaaS case, and in most "private" ones too.
+Glean keeps the index in the deployment but sends retrieved chunks to frontier models under
+*"Zero-retention agreements"* — a contractual, not architectural, control, and its own wording is
+*"minimizes LLM data exposure"*. Microsoft keeps the index in the tenant region with BYOK support but
+routes inference across regions and **excludes Anthropic-as-subprocessor from the EU Data Boundary**.
+Google's index is Google-hosted, with in-memory caching of *"inputs, outputs, and derived data"* **on by
+default** (24h TTL) and CMEK not retroactive and Standard/Plus-only. AWS keeps the index in the customer
+account with CMK (not on the Starter index). Box sends content to models *"hosted in a location like Azure
+or GCP"* with all AI subprocessors in the US and **your embeddings under Box's keys**. Dash is
+multi-tenant, US-only, with **disclosed human review of query/response snippets**.
+**Only Atolio and Elastic keep content inside the customer boundary end to end.**
+
+**C2 — customer-controlled or local models:**
+- **Atolio: yes, explicitly** — *"self-hosted / open-source models like Meta's Llama"*, with
+  *"No indexed content or query data leaves your infrastructure boundary to reach Atolio-operated
+  systems."* The only vendor here whose architecture can support a genuinely local model.
+- **Elastic: yes by construction** (you own the stack; inference is whatever you wire up).
+- **Vectara:** "Bring Your Own Model" on paid tiers.
+- **Glean: BYOK yes, local models no**, and cloud-locked: *"provider access is limited to cloud-native
+  providers because cross-cloud access is not supported"*, with Glean-Hosted + customer Bedrock/Vertex
+  explicitly unsupported.
+- **LlamaCloud:** BYO-key including Bedrock/Vertex, **but no local path** — it needs a frontier provider.
+- **Microsoft, Google, AWS, Box, Dash, Ragie, Graphlit: no.** Vendor-hosted models only.
+
+### D. Connector economics
+
+**D1 — counts, with the marketing stripped out:**
+Microsoft ~85 first-party (+~147 partner listings, *connector × publisher*, *"support models vary"*) ·
+Google Gemini Enterprise 117 but **only 19 GA** · Google Cloud Search 8 first-party + 97 unsupported
+partner · Glean *"275+"* marketed vs *"over 100"* in its own job ads · Dropbox Dash **26 indexed** (52 is
+marketing; 26 more are browser-history only) · AWS Kendra 32/37/43 depending which AWS page you read,
+Q Business 25, **Bedrock successor 7** · Atolio ~42 shipping · Elastic 32 (33 in repo, 3 more in code) ·
+Graphlit 30+ (built by ~3 people) · Ragie ~17–18 · LlamaCloud **9** · Vectara **0 managed** · Box AI **0
+inbound**.
+**Every published count in this market is soft.** The moat is real but smaller than claimed, and the
+top of it is Microsoft's and Google's — both of whom give it away with a seat licence.
+
+**D2 — yes, the treadmill is documented** (§5A): 91% of Airbyte's 598 sources unmaintained by Airbyte plus
+a 35-connector archive; Elastic at ~3.5 PRs/day on 32 connectors with a four-release Jira saga and
+**"silent overwrites", 52% data loss**; AWS retreating 32→7 and telling customers to build S3 pipelines;
+Google archiving its connector SDK; Meltano unable to mark a four-year-dead tap dead; Merge's 300
+maintenance-hours-per-connector-per-year; Glean staffing a connectors **TLM and PM** in a cost-optimised
+geography.
+
+### E. Market signal
+
+**E1.** Growing at the very top, consolidating everywhere else. Glean: $610M raised since early 2024,
+$2.2B → **$7.2B**, ARR $100M → $200M → **$300M in ~15 months** — and **no new priced round in 14 months.**
+Hebbia $700M valuation on $13M ARR. Everyone else is small: Atolio $24M/21 staff, Onyx $10M, LlamaIndex
+$19M+strategics, Ragie $5.5M with no follow-on in two years, Graphlit ~$4M and winding down.
+**Six acquisitions of workplace-search/knowledge companies in 24 months, every acquirer a suite vendor.**
+Sana alone ($1.1B) exceeds all visible primary funding into the category (~$380M).
+
+**E2 — the failures are the most instructive evidence in this whole survey.**
+Elastic Workplace Search (notice 2025-04-15, gone in 9.0, EOS 2027-07-15) — killed by living *outside*
+Elasticsearch; its own successor never reached GA. Amazon CloudSearch closed 2024-07-25. Microsoft Delve
+retired 2024-12-16. Amazon Kendra maintenance mode 2026-06-30, closed 2026-07-30. Amazon Q Business closed
+to new customers. **Five products closed or dead in 24 months, and every replacement shipped with fewer
+connectors.** Google Cloud Search is the lone survivor precisely because Google stopped investing in it
+(SDK archived 2025-05-15, marketing page redirected). Graphlit wound down 2026-07 with the best epitaph in
+the market: *"Embeddings and vector indexes are model-specific, chunking-specific, index-specific, and not
+generally portable."* Carbon.ai was bought and killed at 4 employees.
+
+**E3 — honestly: mostly yes, they are absorbing it.** Microsoft ships ~85 first-party connectors
+*including to Google Drive, Dropbox and Box*, indexes them **free with an M365 licence**, and has moved new
+connector supply to partner-maintained MCP servers. Google ships 100+ including the whole M365 estate.
+Atlassian **bundled Rovo into every Jira/Confluence seat at no upfront cost.** OpenAI added company
+knowledge connectors. Dropbox tried the aggregator play, never disclosed a dollar of Dash revenue, books it
+as a **margin cost**, and is dissolving it into "Smart FSS" — *"not a standalone product for a subset of
+them."* Box refuses to index anything outside Box and argues the indexing pattern is unsafe.
+**The honest answer: for a single-suite organisation, the platform layer is now good enough and
+effectively free.** The residual reasons a third-party layer exists are (a) genuinely mixed estates,
+(b) permission fidelity — which the platforms' own docs show they do badly (AWS: document-level ACLs on 4
+of 25 sources, permanent-at-creation, *"you lose the per-user and per-group access distinctions"*;
+Microsoft: incremental crawls handle neither deletions nor permission changes; Google: ACL lag up to 7
+days), and (c) data boundary — where no platform offers self-hosting at all.
+
+### F. Verdict
+
+**F1 — Is the problem commercially solved?**
+*Source-agnostic search with AI enrichment* is solved, repeatedly, and is being commoditised toward zero
+marginal price: **$30/user/mo** (Microsoft, connector indexing free), **$21–30/seat/mo** (Google),
+**bundled free** (Atlassian Rovo), **$15–35/user/mo** (Dash), **~$99k/yr median** (Glean).
+*Durable file identity and document history* is **not solved by anyone** — not as a feature, not as a
+documented guarantee, not even as an acknowledged problem outside Glean's one sentence about stable ids.
+*Self-hosted with customer-controlled models* is solved by exactly two vendors at **$120k–$500k/yr**
+(Atolio, Vectara) plus a build-it-yourself path (Elastic, LlamaCloud-minus-air-gap).
+
+**F2 — Is the quadrant empty? Not quite. Correct the thesis.**
+The thesis said commercial SaaS occupies source-agnostic + enrichment but is not self-hosted. **That is
+wrong in one important way: Atolio occupies self-hosted + source-agnostic + enrichment, including
+air-gapped Helm/OpenShift with self-hosted open-weight models, and is winning DoD/IC and sovereign-EU work
+on exactly that basis.** Elastic occupies it too, unbundled and self-assembled, at 32 connectors you run
+yourself. Vectara sells it at $250–500k. Onyx (OSS, $10M seed, ~40 tools) occupies the cheap end.
+**What remains genuinely unoccupied is the *durable identity* axis** — and it is unoccupied by *everyone*,
+self-hosted or not:
+- No vendor documents that a rename or move preserves derived work.
+- No vendor exposes past versions or past locations at the retrieval layer.
+- Several are demonstrably destructive on rename (Vectara by design; Elastic's path-keyed connectors;
+  AWS S3; Microsoft/Glean when the connector derives id from path or URL).
+- Deletion and ACL propagation are systematically broken between full crawls, by the vendors' own docs.
+**So the honest positioning is not "self-hosted + source-agnostic" (Atolio has that) but "self-hosted +
+durable identity + history as a first-class product surface" — a narrower and better-defended claim.**
+
+**F3 — The strongest case against building this. Stated at full strength.**
+
+1. **You are not in an empty quadrant; you are in Atolio's quadrant, ~$24M and ~5 years late.** Atolio
+   already ships self-hosted, air-gapped, Helm-deployed, permission-aware, source-agnostic enterprise
+   search with self-hosted open-weight models and ~42 connectors, plus Carahsoft/IBM/Tomahawk channels and
+   a USAF SBIR. The "not self-hosted" half of the thesis is simply false. And Atolio, with a real product
+   and real seven-figure contracts, is at **21 people and $24M against Glean's 850 and $768M.** If the
+   sovereignty wedge were as commercially powerful as the thesis assumes, Atolio would be bigger than it is.
+
+2. **Durable identity is empty because customers have not paid for it.** Twelve vendors, ~$1B of capital,
+   a decade of product management, and *nobody* built it — not even Dropbox, which owns `file_id`,
+   `content_hash` and delta cursors end to end and still indexes Dash by *"document titles, links"*.
+   The parsimonious explanation is not collective blindness; it is that **re-indexing a renamed file is
+   cheap enough that nobody funds a fix.** Glean re-crawls fully every 6 hours to 28 days and has $300M of
+   ARR. The counter-thesis — that derived intelligence is expensive enough to be worth preserving — was
+   true when OCR and embeddings were costly; **inference prices have fallen roughly an order of magnitude
+   per year, which is a moat draining in the wrong direction.** Every month you build, the value of not
+   recomputing goes down.
+
+3. **Connector maintenance is a treadmill you would be *joining*, and the incumbents are leaving it.**
+   Your own strongest evidence cuts both ways: Merge's 300 engineer-hours per connector per year; 91% of
+   Airbyte's catalogue abandoned to volunteers; Elastic at 3.5 PRs/day on 32 connectors with *silent 52%
+   data loss* from a SharePoint GUID collision; AWS retreating from 32 to 7. **A capability model does not
+   exempt you from upstream API churn** — it changes where the pain lands, not whether it arrives. And the
+   whole industry has already found the escape hatch: **MCP.** Microsoft, Google and AWS now accept
+   third-party-maintained MCP servers instead of building connectors. If MCP wins, "we have connectors" is
+   worth nothing in three years, and the source vendors — not you — will maintain them.
+
+4. **Price. The category is being given away.** Microsoft indexes connector content **free** with an
+   existing M365 licence. Atlassian bundled Rovo into every Jira/Confluence seat at **no upfront cost**.
+   Google is $21/seat. Dropbox is folding Dash into the base product because it could not sell it — after
+   **five quarters of never disclosing a dollar of Dash revenue** and booking it as a gross-margin
+   headwind, following a **528-person layoff whose memo named Dash**. That is the market's verdict on
+   standalone cross-source search as a paid product: **customers will use it, and will not pay separately
+   for it.** A self-hosted product must clear a much higher bar than "free and already in the tenant."
+
+5. **The category's own graveyard is the base rate.** CloudSearch (2024), Delve (2024), Workplace Search
+   and App Search (2025), Kendra (2026), Q Business (2026) — plus Search Applications, which never reached
+   GA. Carbon acquired and shut. Graphlit wound down with *"What I couldn't do was turn that into a
+   profitable, scalable business."* Needle pivoted out. Coveo, the public comparable, trades at ~$291M on
+   ~8% growth with 60% of new bookings in commerce rather than workplace search. Sinequa, Onna, Attivio,
+   Dashworks, Sana, Qatalog: all absorbed. **The base rate for this product category is acquisition,
+   pivot, or quiet death. There is one winner and it is already at $7.2B.**
+
+6. **Your differentiator may be an engineering value, not a customer value.** "Same `document_id` across a
+   rename, zero reprocessing, artifacts retained" is beautiful and is the right way to build it. But no
+   buyer in this survey has ever asked for it in a published requirement, no vendor markets against it,
+   and no analyst frames the category around it. **The features buyers demonstrably pay for are permission
+   fidelity, breadth of connectors, and answer quality** — three areas where you are behind Atolio, which
+   is behind Glean, which is behind Microsoft's distribution. Durable identity buys you *efficiency* on
+   reprocessing and *a history feature nobody has asked for*, in exchange for the hardest part of the
+   architecture. Meanwhile Box publishes the argument against your entire pattern: copying content into an
+   external index means *"Permission checks are managed by the third party in their environment and can be
+   out of sync with Box"* — and permission drift, not identity drift, is what gets a confidential investor
+   corpus leaked.
+
+**The one-sentence steelman:** *A 21-person company already sells the self-hosted, air-gapped,
+source-agnostic, local-model version of this; the platforms give the SaaS version away free; the one thing
+nobody has built is the one thing no customer has ever asked to buy; and the cost of the problem it solves
+(recomputing derived work) is falling faster than you can build the thing that avoids it.*
+
+**What survives that attack** — stated briefly, because F3 was the assignment and should stand
+undiluted: the strongest surviving claims are (a) **history and lineage as a queryable surface** —
+"where has this document been, what did it say before, what else is a copy of it" — verified absent from
+every product surveyed by schema enumeration, not by keyword search; (b) **correctness between crawls**,
+where the incumbents publish their own failures (Microsoft: incremental crawls handle neither deletions nor
+permission changes; Google: 7-day ACL lag; AWS: deletes skipped by a safeguard; Elastic: silent 52% loss);
+and (c) **a no-egress corpus with local models at a price far below $120k/yr**. None of those is a search
+feature. All three are properties of a durable registry — which is what the VISION already says the
+product is.

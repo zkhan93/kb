@@ -252,9 +252,99 @@ element IDs with the filename, so `unique_element_ids=False` plus a normalised
 - **Connectors are a treadmill.** ManifoldCF's Dropbox connector still imports
   the API v1 SDK, retired in 2017. That is what unmaintained looks like.
 
-### Still outstanding
+---
 
-The commercial steelman's own verdict section (§F) is not yet written — its
-findings above were read from the in-progress file. Its brief was to make the
-strongest possible case *against* building. Treat the recommendation as
-provisional until that section lands.
+## 8. The case against building, at full strength
+
+Commissioned deliberately. Reproduced without softening, because it is the best
+analysis in the set.
+
+**1. You are in Atolio's quadrant, ~5 years and $24M late — and Atolio is 21
+people.** If sovereignty were as commercially powerful as the thesis assumes,
+Atolio would be bigger than it is.
+
+**2. Durable identity is empty because nobody pays for it.** Twelve vendors,
+~$1B of capital, a decade of PM attention — and not even **Dropbox**, which owns
+`file_id`, `content_hash` and cursors end to end, bothered: those terms plus
+"rename" and "version history" appear **zero times** across the Dash security
+whitepaper and Dropbox's own engineering post. The parsimonious explanation is
+that re-indexing a renamed file is cheap enough that nobody funds a fix. Glean
+full-crawls every 6h–28d and has **$300M ARR**. And the value of *not*
+recomputing derived work shrinks as inference prices fall roughly an order of
+magnitude a year:
+
+> **The moat is draining while you dig it.**
+
+**3. You would be joining the treadmill the incumbents are leaving.** Our own
+best evidence cuts both ways — 300 engineer-hours per connector per year
+(Merge, ~$50k/integration/yr), **91% of Airbyte's 598 sources not maintained by
+Airbyte**, Elastic's SharePoint GUID collisions causing *"silent overwrites, 52%
+data loss with zero error reporting"* (#4222), AWS publishing its own retreat as
+**"Kendra: 32+ connectors | Bedrock Managed KB: 7"**. A capability model
+relocates that pain; it does not remove it. And the industry already found the
+exit: **MCP**. All three hyperscalers now accept vendor-maintained MCP servers,
+and Microsoft's guidance is literally *"Don't index external data into Microsoft
+365."* If MCP wins, "we have connectors" is worth nothing in three years.
+
+**4. The category is being given away.** Free indexing with an M365 licence.
+Bundled into every Atlassian seat via Rovo. $21/seat at Google. Dropbox is
+dissolving Dash into the base product — never having disclosed a dollar of Dash
+revenue across five quarters — *"not a standalone product for a subset of
+them."* The market's verdict on standalone cross-source search: customers will
+use it and will not pay separately for it.
+
+**5. The base rate is death or absorption.** CloudSearch, Delve, Workplace
+Search, App Search, Kendra, Q Business, Search Applications, Carbon (bought and
+killed by Perplexity at 4 employees), Graphlit (wound down July 2026 — *"What I
+couldn't do was turn that into a profitable, scalable business"*). Six
+workplace-search acquisitions in 24 months, **every acquirer a suite vendor**.
+
+**6. The differentiator may be an engineering value, not a customer value.** No
+buyer in the survey has published a requirement for identity continuity; no
+vendor markets against it. Buyers pay for **permission fidelity, connector
+breadth, answer quality**. And Box publishes the argument against the whole
+pattern: copying content into an external index means *"Permission checks are
+managed by the third party in their environment and can be out of sync with
+Box."*
+
+> **Permission drift, not identity drift, is what leaks a confidential investor
+> corpus.**
+
+*In one sentence:* a 21-person company already sells the self-hosted air-gapped
+local-model version; the platforms give the SaaS version away free; the one thing
+nobody built is the one thing no customer has asked to buy; and the cost of the
+problem it solves is falling faster than you can build the thing that avoids it.
+
+### What survives the attack
+
+Three things, none of which is a search feature — all three are properties of a
+durable registry:
+
+1. **History and lineage as a queryable surface.** Verified absent from every
+   product by *schema enumeration*, not keyword search. Microsoft's
+   `externalItem` has four properties. Every "version" match in Google's
+   Discovery Engine discovery doc refers to *model* versions. This value does
+   **not** fall with inference prices.
+2. **Correctness between crawls**, where the incumbents publish their own
+   failures: Microsoft — incremental crawls handle *neither deletions nor
+   permission changes*; Google — ACLs on a separate 30-minute-to-**7-day**
+   schedule; AWS — deletes skipped by a safeguard; Elastic — silent 52% loss.
+3. **No-egress with local models well below $120k/yr.**
+
+### And the thesis correction that matters most
+
+*"Commercial SaaS is not self-hosted"* is **false**. Atolio, Elastic (unbundled),
+Vectara ($500k/yr) and Onyx all occupy self-hosted + source-agnostic +
+enrichment. What is genuinely empty is the **durable-identity axis — empty for
+everyone, self-hosted or not.**
+
+> The defensible positioning is **self-hosted + durable identity + history as a
+> first-class surface** — not *self-hosted + source-agnostic*.
+
+### Which arguments actually apply to us
+
+Arguments 1, 3, 4 and 5 are **market** arguments — they bite only if this is a
+product to sell. Arguments 2 and 6 are **engineering** arguments and bite either
+way. For an internal system over our own corpus, four of six evaporate; the two
+that remain say: drop the cost-saving framing, and take permission fidelity at
+least as seriously as identity.
