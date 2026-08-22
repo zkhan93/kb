@@ -247,6 +247,37 @@ class SourceFolder(Base):
 
 
 
+class HashLedger(Base):
+    """The content hash of every file a source has shown us, keyed by its etag.
+
+    Why this exists: computing a content hash means downloading the bytes, and
+    that is the expensive half of a first scan. Without somewhere durable to
+    put the answer, an interrupted scan throws away every download it made —
+    the identity pass is one transaction, so a scan killed at 90% commits
+    nothing and starts over.
+
+    One row per file per source, replaced when the etag changes, so the table
+    stays the size of the corpus rather than growing with history. A lookup is
+    only valid when the etag still matches, which is the same assumption the
+    identity engine already makes when it skips re-reading a file whose
+    version marker is unchanged. If a provider reports no etag we simply do
+    not cache — an unverifiable hash is worse than a download.
+
+    It is a cache, not a fact: nothing here is identity, and deleting the whole
+    table costs bandwidth and nothing else.
+    """
+
+    __tablename__ = "hash_ledger"
+
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    address: Mapped[str] = mapped_column(String(2048), primary_key=True)
+    """Whatever the connector is addressed by — an object id, or a path."""
+    source_etag: Mapped[str] = mapped_column(String(512))
+    content_hash: Mapped[str] = mapped_column(String(80))
+    size: Mapped[int | None] = mapped_column(Integer, default=None)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class ConnectorState(Base):
     """Provider-shaped bookkeeping owned by a connector, not by the platform.
 

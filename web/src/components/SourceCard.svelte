@@ -24,12 +24,18 @@
     try {
       const r = await api.sync(source.id);
       const counts = Object.entries(r.counts ?? {});
+      const what = counts.length
+        ? counts.map(([k, v]) => `${v} ${k.replace(/^Document/, '').toLowerCase()}`).join(', ')
+        : 'nothing changed';
+      // Say when a pass picked up after an interrupted one. On a large corpus
+      // this is the difference between "it resumed" and "it started over",
+      // and there is no other way to tell from the outside.
+      const carried = [
+        r.hashes_reused ? `${r.hashes_reused} already hashed` : '',
+        r.backfilled ? `${r.backfilled} processed from an earlier pass` : '',
+      ].filter(Boolean);
       toast(
-        counts.length
-          ? `${source.id}: ${counts
-              .map(([k, v]) => `${v} ${k.replace(/^Document/, '').toLowerCase()}`)
-              .join(', ')}`
-          : `${source.id}: nothing changed.`,
+        `${source.id}: ${what}` + (carried.length ? ` · resumed: ${carried.join(', ')}` : '.'),
       );
       await onchanged();
     } catch (e) {

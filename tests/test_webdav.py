@@ -559,3 +559,63 @@ def test_a_deletion_inside_a_walked_subtree_is_still_detected(wired):
 
     r = wired.registry()
     assert len(r.active_documents(wired.source_id)) == 2
+
+
+# -- interruption, on the provider this was built for ------------------------
+
+def test_an_interrupted_first_scan_does_not_re_download(wired):
+    """The reason the hash ledger exists, measured in GETs.
+
+    WebDAV reports no usable hash in its listing, so every file costs a
+    download to identify. Without somewhere durable to keep the answer, a scan
+    killed near the end starts from zero — which on a real corpus is the
+    difference between minutes and hours.
+    """
+    for i in range(6):
+        wired.server.put(f"/Docs/f{i}.txt", str(100 + i), f"e{i}", f"body {i}".encode())
+
+    class Killed(RuntimeError):
+        pass
+
+    connector = wired.server.connector()
+    svc = SyncService(wired.session_factory)
+    svc.register(connector, "nc", "Nextcloud")
+
+    # Die partway through hashing.
+    real_get = connector.get_content
+    budget = {"left": 3}
+
+    def limited(address):
+        if budget["left"] == 0:
+            raise Killed("killed mid-scan")
+        budget["left"] -= 1
+        return real_get(address)
+
+    connector.get_content = limited
+    with pytest.raises(Killed):
+        svc.sync(connector, "nc")
+
+    downloaded_before = wired.server.gets
+    assert downloaded_before == 3
+
+    # Resume with a fresh connector, as the orchestrator would.
+    resumed = wired.server.connector()
+    report = svc.sync(resumed, "nc")
+
+    assert report.hashes_reused == 3, "the three hashes the killed pass committed"
+    assert report.counts == {EventType.CREATED.value: 6}
+
+    # Three downloads to finish hashing, then six for processing: the resumed
+    # pass never re-reads a file it had already hashed.
+    #
+    # Those six are a separate, known waste — the processors download content
+    # that hashing has already read in this same pass. Artifacts are keyed by
+    # content hash rather than by document, so the fix is to process while the
+    # bytes are in hand; it is pinned here so the number moves visibly when it
+    # is fixed.
+    assert wired.server.gets == downloaded_before + 3 + 6
+
+    # And an idle pass afterwards reads nothing and lists once.
+    idle = wired.server.connector()
+    quiet = svc.sync(idle, "nc")
+    assert quiet.hashed == 0

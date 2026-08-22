@@ -133,6 +133,12 @@ kb scan docs
 
 Rename, move, or edit files and scan again — identity survives.
 
+A first scan is interruptible. Hashing — the part that reads bytes — commits one
+file at a time, identity commits atomically, and processing is driven by what is
+missing rather than by what changed. So a scan killed at 90% keeps every
+download it made, and the next pass finishes the remaining 10% instead of
+starting over. Nothing re-reads a file whose etag has not moved.
+
 Secrets are never stored. `kb source add` **refuses** a literal password and
 tells you to pass a reference (`env:` or `file:`) instead, so the value stays
 out of the database and out of every backup of it.

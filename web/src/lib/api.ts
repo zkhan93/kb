@@ -147,7 +147,11 @@ export type SyncReport = {
   counts: Record<string, number>;
   events: string[];
   truncated: boolean;
-  processed: Record<string, { computed: number; reused: number }>;
+  hashed: number;
+  hashes_reused: number;
+  backfilled: number;
+  resumed: boolean;
+  processed: Record<string, { computed: string[]; reused: string[] }>;
 };
 
 /**

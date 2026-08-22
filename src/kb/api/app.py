@@ -338,6 +338,10 @@ def create_app(
             for doc in active:
                 registry.tombstone(doc)
 
+            # The ledger is a cache keyed by source, with no foreign key to
+            # enforce it, so removing the source has to remove its rows.
+            forgotten_hashes = registry.forget_all_hashes(source_id)
+
             removed_secrets = 0
             if secret_store is not None:
                 prefix = getattr(secret_store, "delete_prefix", None)
@@ -355,6 +359,7 @@ def create_app(
                 "deleted": source_id,
                 "tombstoned_documents": len(active),
                 "removed_secrets": removed_secrets,
+                "forgotten_hashes": forgotten_hashes,
             }
 
     @app.post("/api/sources/{source_id}/check", dependencies=api)
@@ -377,9 +382,13 @@ def create_app(
         """Run one scan now.
 
         Inline, and honestly so: a first scan over a large corpus will take as
-        long as it takes. Incremental scans are cheap where the provider
-        propagates collection etags. This becomes an enqueue once there is a
-        worker to enqueue onto.
+        long as it takes, and the HTTP request is held open for all of it.
+        Incremental scans are cheap where the provider propagates collection
+        etags. This becomes an enqueue once there is a worker to enqueue onto.
+
+        Interrupting it — a reloader restart, a closed laptop — is safe and
+        loses at most one document's worth of work; the next pass picks up where
+        this one stopped. See kb.sync for how that is arranged.
         """
         with session_factory() as s:
             src = s.get(Source, source_id)
@@ -402,6 +411,13 @@ def create_app(
             "counts": report.counts,
             "events": [str(e) for e in report.events[:200]],
             "truncated": len(report.events) > 200,
+            # What this pass had to read, and what a previous one had already
+            # done for it. Worth surfacing: on a large corpus it is the
+            # difference between "it restarted" and "it started over".
+            "hashed": report.hashed,
+            "hashes_reused": report.hashes_reused,
+            "backfilled": report.backfilled,
+            "resumed": report.resumed,
             "processed": {
                 doc: {"computed": r.computed, "reused": r.reused}
                 for doc, r in report.processed.items()

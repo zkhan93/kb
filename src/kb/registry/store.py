@@ -23,6 +23,7 @@ from kb.registry.models import (
     DocumentLocation,
     DocumentStatus,
     ConnectorState,
+    HashLedger,
     DocumentVersion,
     Source,
     SourceFolder,
@@ -360,6 +361,104 @@ class Registry:
         )
 
     # -- artifacts --------------------------------------------------------
+
+    # -- the hash ledger --------------------------------------------------
+    #
+    # A cache of "what were the bytes at this etag", so an interrupted scan
+    # does not have to download them again. See HashLedger.
+
+    def cached_hash(self, source_id: str, address: str, etag: str | None) -> str | None:
+        """The remembered hash, but only if the etag still matches."""
+        if not etag:
+            return None
+        row = self.s.get(HashLedger, (source_id, address))
+        return row.content_hash if row is not None and row.source_etag == etag else None
+
+    def remember_hash(
+        self,
+        source_id: str,
+        address: str,
+        etag: str | None,
+        content_hash: str,
+        size: int | None = None,
+    ) -> None:
+        if not etag:
+            # Nothing to validate a future lookup against, so remembering this
+            # would mean trusting a hash we cannot prove is still current.
+            return
+        row = self.s.get(HashLedger, (source_id, address))
+        if row is None:
+            self.s.add(
+                HashLedger(
+                    source_id=source_id,
+                    address=address,
+                    source_etag=etag,
+                    content_hash=content_hash,
+                    size=size,
+                )
+            )
+            return
+        row.source_etag = etag
+        row.content_hash = content_hash
+        row.size = size
+        row.computed_at = _now()
+
+    def forget_hashes_outside(self, source_id: str, addresses: set[str]) -> int:
+        """Drop ledger rows for files the source no longer reports.
+
+        Only safe after a *complete* enumeration: absence from a partial listing
+        means nothing. Keeps the table the size of the corpus.
+        """
+        rows = list(
+            self.s.scalars(select(HashLedger).where(HashLedger.source_id == source_id))
+        )
+        doomed = [r for r in rows if r.address not in addresses]
+        for row in doomed:
+            self.s.delete(row)
+        return len(doomed)
+
+    def forget_all_hashes(self, source_id: str) -> int:
+        rows = list(
+            self.s.scalars(select(HashLedger).where(HashLedger.source_id == source_id))
+        )
+        for row in rows:
+            self.s.delete(row)
+        return len(rows)
+
+    def contents_missing_artifacts(
+        self, source_id: str, expected: list[tuple[str, str, str]]
+    ) -> list[tuple[str, str]]:
+        """Active documents whose current content lacks an expected artifact.
+
+        The reconciliation query. Processing runs after the identity
+        transaction commits, so an interruption in between leaves documents
+        recorded but unprocessed. Rather than a work queue that can itself be
+        lost, every pass asks what is missing — which also repairs artifacts
+        lost to a bug, a manual delete, or a processor that was added later.
+        """
+        if not expected:
+            return []
+
+        wanted: list[tuple[str, str]] = []
+        for doc in self.active_documents(source_id):
+            version = doc.current_version
+            if version is not None:
+                wanted.append((doc.document_id, version.content_hash))
+        if not wanted:
+            return []
+
+        hashes = {h for _doc, h in wanted}
+        have: set[tuple[str, str, str, str]] = {
+            (a.content_hash, a.processor, a.processor_version, a.config_hash)
+            for a in self.s.scalars(
+                select(DerivedArtifact).where(DerivedArtifact.content_hash.in_(hashes))
+            )
+        }
+        return [
+            (doc_id, content_hash)
+            for doc_id, content_hash in wanted
+            if any((content_hash, *key) not in have for key in expected)
+        ]
 
     def get_artifact(
         self, content_hash: str, processor: str, processor_version: str, config_hash: str = ""

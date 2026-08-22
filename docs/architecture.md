@@ -307,6 +307,7 @@ DocumentEventLog — the canonical stream
 | `document_events` | P6's integration point |
 | `source_folders` | folders are **not** documents (no content, no version, no artifacts) but their identity must be tracked, or a folder rename orphans every descendant |
 | `connector_state` | §4.2 |
+| `hash_ledger` | a **cache**, not a fact: the content hash of each file at its current etag, so an interrupted scan does not re-download what it already read (§4.6). Dropping the whole table costs bandwidth and nothing else |
 
 **The load-bearing indirection.** `DerivedArtifact` has a foreign key to
 `content_objects`, not to `documents`. Everything expensive therefore survives
@@ -362,16 +363,42 @@ SyncService(session_factory)
     .sync(connector, source_id, process=True) -> SyncReport
 ```
 
-One pass: read cursor → `connector.list_changes(cursor)` → `IdentityEngine.apply`
-→ persist cursor → run processors **only** for `REPROCESSING_EVENTS` → commit.
-
 `REPROCESSING_EVENTS = {CREATED, CONTENT_CHANGED}` is where P3 is mechanically
 enforced. A rename cannot reach a processor because it is not in that set.
 
-**Transaction boundary:** the batch, the events, and the cursor commit
-together. A crash mid-pass replays the batch rather than skipping it. Since
-providers duplicate entries in delta feeds anyway, the pipeline must be
-idempotent regardless — so at-least-once is the honest contract.
+**Three stages, three transaction shapes.** A first scan over a real corpus
+runs for hours, and things that run for hours get killed — a laptop sleeps, a
+reloader restarts, someone hits Ctrl-C. "Resumable" and "correct" pull in
+opposite directions here, so each stage commits differently:
+
+| Stage | Commits | Because |
+|---|---|---|
+| 1. Hashing | one file at a time, into `hash_ledger` | the only stage that moves bytes, and the only expensive one. An interruption must not throw away a download |
+| 2. Identity | once, all or nothing | deletions are inferred from **absence**, so half a listing would tombstone documents that are merely in the half we never reached. Partial identity is not progress, it is corruption |
+| 3. Processing | per document | artifacts are keyed by content hash, so each one stands alone |
+
+Stage 2 stays atomic and is cheap once stage 1 has run, because nothing in it
+needs the network. A pass therefore loses at most one document's worth of work,
+and never re-reads a file whose etag has not moved.
+
+**Processing is reconciled, not queued.** Stage 3 runs after stage 2 commits, so
+an interruption there leaves documents recorded but unprocessed — and the next
+pass sees no change to trigger them. The driver is therefore the *gap*: which
+active documents lack an expected artifact, unioned with what actually changed
+in this pass. A work queue would need its own durability story; asking what is
+missing needs none, and additionally repairs artifacts lost to a bug, a manual
+delete, or a processor added after the fact.
+
+**Still replayed at least once.** The cursor commits with the identity
+transaction, so a crash mid-pass replays that batch rather than skipping it.
+Providers duplicate entries in delta feeds anyway, so the pipeline must be
+idempotent regardless — at-least-once is the honest contract.
+
+**Known waste.** Within one pass the processors re-download content that stage 1
+has already read, so a first scan costs roughly two reads per file rather than
+one. Artifacts are keyed by content hash and need no document, so the fix is to
+process while the bytes are in hand; the count is pinned in
+`tests/test_webdav.py` so it moves visibly when that lands.
 
 ### 4.7 Retrieval — Layer 4 (planned, M3)
 
