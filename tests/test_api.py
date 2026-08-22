@@ -187,15 +187,15 @@ def test_inline_secret_detection_ignores_references():
 # -- source configuration: the only write path -------------------------------
 
 @pytest.fixture
-def configurable(env, tmp_path):
-    """A client with a real secret store, for exercising the write path."""
+def configurable(client, env, tmp_path):
+    """The same seeded registry, but with a secret store and the write path."""
     from kb.secrets import FileSecretStore
 
     store = FileSecretStore(tmp_path / "secrets" / "secrets.json")
-    client = TestClient(create_app(env.session_factory, secret_store=store))
-    client.store = store
-    client.env = env
-    return client
+    writable = TestClient(create_app(env.session_factory, secret_store=store))
+    writable.store = store
+    writable.env = env
+    return writable
 
 
 def test_a_submitted_credential_never_comes_back_out(configurable, tmp_path):

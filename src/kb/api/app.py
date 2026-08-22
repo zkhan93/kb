@@ -25,10 +25,12 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from kb.api.web import missing_page, resolve_dist
 from kb.connectors.factory import SCHEMA as KIND_SCHEMA
 from kb.connectors.factory import build as build_connector
 from kb.connectors.factory import kinds as connector_kinds
@@ -52,8 +54,6 @@ from kb.registry.models import (
 from kb.registry.store import Registry
 from kb.secrets import secret_name
 from kb.sync import SyncService
-
-STATIC = Path(__file__).parent / "static"
 
 
 def _iso(value: Any) -> str | None:
@@ -83,6 +83,7 @@ def create_app(
     *,
     token: str | None = None,
     secret_store: Any | None = None,
+    web_dist: str | Path | None = None,
 ) -> FastAPI:
     """Build the inspector app.
 
@@ -407,7 +408,9 @@ def create_app(
             "capabilities": caps,
             "tier": caps.get("tier"),
             "config": redact(config),
-            "credentials": [c.as_dict() for c in credential_statuses(config)],
+            "credentials": [
+                c.as_dict() for c in credential_statuses(config, secret_store)
+            ],
             "inline_secrets": inline_secret_keys(config),
             "cursor": src.cursor or {},
             "has_cursor": bool(src.cursor),
@@ -622,20 +625,47 @@ def create_app(
     def health() -> dict[str, Any]:
         return {"ok": True, "authenticated": token is not None}
 
-    @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
-
     @app.exception_handler(404)
     async def not_found(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"error": getattr(exc, "detail", "not found")}, status_code=404)
+
+    # -- the UI, which is a separate application ---------------------------
+    #
+    # Mounted last, and at the root, so every /api route above wins. The UI is
+    # built from web/ and served here only as a convenience: it uses the same
+    # public endpoints as any other client, so nothing it can do is privileged.
+    # In development it is usually served by Vite on 5173 instead, proxying
+    # /api back to this process — hence a missing bundle is a normal state, not
+    # an error.
+    dist = resolve_dist(web_dist)
+    if dist is None:
+
+        @app.get("/", include_in_schema=False)
+        def no_ui() -> HTMLResponse:
+            return HTMLResponse(missing_page())
+
+    else:
+        app.mount("/", StaticFiles(directory=dist, html=True), name="web")
 
     return app
 
 
 def app_from_env() -> FastAPI:
-    """Entrypoint for `uvicorn kb.api.app:app_from_env --factory`."""
+    """Entrypoint for `uvicorn kb.api.app:app_from_env --factory`.
+
+    Reads: KB_DATABASE_URL, KB_API_TOKEN, KB_SECRETS_PATH / KB_DATA_DIR (via
+    the secret store) and KB_WEB_DIST (via the frontend resolver).
+
+    The secret store is wired in here, not left to the caller: without one the
+    UI can display a source but not save its password, which is a confusing way
+    to discover a missing argument.
+    """
     from kb.registry.store import create_database
+    from kb.secrets import default_store
 
     _, session_factory = create_database(os.environ.get("KB_DATABASE_URL", "sqlite:///kb.db"))
-    return create_app(session_factory, token=os.environ.get("KB_API_TOKEN") or None)
+    return create_app(
+        session_factory,
+        token=os.environ.get("KB_API_TOKEN") or None,
+        secret_store=default_store(),
+    )

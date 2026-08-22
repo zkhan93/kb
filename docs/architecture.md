@@ -118,6 +118,7 @@ only from those listed:
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
 | `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials` | identity, connectors |
 | `cli` | as `api`, plus `connectors` | identity |
+| `web/` (not Python) | `/api` over HTTP | the entire source tree — it cannot import anything |
 
 Enforced by [`tests/test_layering.py`](../tests/test_layering.py), which fails
 the build on violation. Two rules there deserve their reasoning stated:
@@ -386,10 +387,27 @@ spine has no idea it exists.
 **The inspector** (`api/`) is the first one built, and deliberately so: before
 adding retrieval or plugins, an operator needs to see what the platform thinks
 is true. It answers two questions — *what is configured?* and *what is being
-tracked?* — and is **read-only by construction**, not by convention. Every route
-is a GET; there is no write path to disable.
+tracked?*
 
-Three properties worth stating:
+Its write surface is deliberately narrow, and worth stating precisely:
+
+- **Writable:** source configuration. Create, edit, delete a source; store its
+  credential; probe it; trigger a scan.
+- **Not writable, by construction:** documents, locations, versions, content
+  objects, derived artifacts, the event log. No endpoint can create, edit or
+  fabricate a fact about the corpus. The registry is written only by the
+  identity engine, in response to what a source actually reported — which is
+  what makes the event log trustworthy.
+- **Never writable:** the sources themselves. Every connector is read-only
+  against its provider; no code path writes to Nextcloud, an NFS mount, or
+  anything else we index.
+
+So "scan now" is a write, and the only thing it can cause is observation.
+[`tests/test_api.py`](../tests/test_api.py) enumerates the app's routes and
+fails on any non-GET outside `/api/sources`, so widening this is a deliberate
+act rather than a drift.
+
+Three further properties worth stating:
 
 - **It never returns a secret.** Source config stores credential *references*
   (`client_secret_ref: "env:KB_..."`), and the inspector reports the reference
@@ -404,6 +422,24 @@ Three properties worth stating:
   dependencies and their coverage over the corpus, so a vector-store or
   PageIndex plugin becomes observable the moment it registers — including
   artifacts left behind by a processor that is no longer registered.
+
+**The UI is a separate application** (`web/`), not a template. It is a Vite +
+Svelte build with its own dependencies and its own build step, and it reaches
+the platform only over HTTP — the same public endpoints a script or an MCP
+server uses. That boundary is the point: a UI that could import Python would
+accumulate privileges no other client has, and every one of those privileges
+would be invisible in the API's own contract. The rule is one-directional and
+absolute:
+
+- The frontend may know `/api` URLs and JSON shapes. Nothing else.
+- The backend may serve the built bundle. It may not import from it, generate
+  it, or require it to exist — `api/web.py` locates a build or explains how to
+  make one, and the API is fully functional either way.
+
+In development the two run separately (Vite on 5173 proxying `/api` to the
+Python process), which keeps the coupling honest: if the UI ever needed
+something the API does not expose, that shows up immediately as a missing
+endpoint rather than as a quietly privileged template.
 
 REST/OpenAPI is the contract; MCP is a thin adapter over the **same service
 layer**, not a parallel implementation. FastAPI emits the OpenAPI spec that

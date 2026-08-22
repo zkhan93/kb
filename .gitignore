@@ -7,3 +7,9 @@ __pycache__/
 dist/
 build/
 .env
+
+# The UI is built, not committed. `cd web && npm run build`.
+src/kb/api/web_dist/
+
+# vite scratch, if a dev server is ever started from the repo root
+.vite/

@@ -50,9 +50,16 @@ src/kb/
   processing.py          processor plugin DAG, cached by content hash
   credentials.py         credential references — pointers, never secrets
   sync.py                orchestrator — the only place the layers meet
-  api/                   read-only inspector: configuration + tracking views
+  api/                   HTTP surface: configuration + tracking; app.py, web.py
   cli.py
+web/                     the UI — a separate Vite + Svelte app, HTTP only
 ```
+
+Three deliverables, in dependency order: **core** (`src/kb/` minus `api/`),
+**api** (`src/kb/api/`), **web** (`web/`). The web app reaches the platform only
+over `/api`, so it holds no privilege a script does not. The backend serves the
+built bundle as a convenience and never imports from it — the API is fully
+functional with no UI built at all.
 
 Components may import only from the layers below them; the rule is enforced by
 [tests/test_layering.py](tests/test_layering.py) rather than by convention. Most
@@ -96,14 +103,30 @@ out of the database and out of every backup of it.
 
 ## Inspect it
 
+Build the UI once, then serve everything from one process:
+
 ```bash
+cd web && npm install && npm run build && cd ..
 .venv/bin/python -m kb.cli demo /tmp/kb-demo && .venv/bin/python -m kb.cli serve
 ```
 
-A read-only inspector on http://127.0.0.1:8420 answering two questions: what is
-configured, and what is being tracked. Sources show their capability tier, which
-credentials they reference and whether those resolve, and cursor state. The
-register lists every document with its version, path, and artifact counts;
+Or develop the two halves separately, which is the usual loop — Vite on 5173
+proxies `/api` to the Python process, so either half can restart alone:
+
+```bash
+uvicorn kb.api.app:app_from_env --factory --port 8000
+cd web && npm run dev
+```
+
+Nothing breaks if the UI was never built: `/` then serves the build
+instructions and the API works as normal. Point `KB_WEB_DIST` at a bundle to
+serve one from elsewhere.
+
+On http://127.0.0.1:8420, an inspector answering two questions: what is configured, and what is being
+tracked. Sources say in plain language what each sync will cost and how identity
+is resolved, which credentials they reference and whether those resolve, and
+their cursor state — and can be added, tested, scanned and removed from the UI.
+The register lists every document with its version, path, and artifact counts;
 opening one shows its whole life — every path it has held, every content
 version, and the derived intelligence, all hanging off one `document_id`.
 
@@ -157,4 +180,5 @@ pairing when they do not.
 - SharePoint / Graph connector
 - Real extraction (Docling, Tika, OCR) and LLM enrichment behind the existing
   processor interface
-- Postgres + FTS + pgvector; two-level retrieval; FastAPI + MCP surface
+- Postgres + FTS + pgvector; two-level retrieval; MCP surface over the same
+  service layer

@@ -20,9 +20,6 @@ ALLOWED: dict[str, set[str]] = {
     # Credential references. A leaf utility: it resolves and redacts secrets
     # and must not know what a document is.
     "credentials": set(),
-    # The managed secret store. Also a leaf, and deliberately outside the
-    # registry: a leaked database dump must not be a leaked credential.
-    "secrets": set(),
     # A managed secret store. A leaf on purpose: it depends on nothing, so
     # nothing in the platform can reach a credential by accident. Note it is
     # NOT importable from connectors — a connector receives a resolved value or

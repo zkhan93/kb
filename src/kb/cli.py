@@ -210,13 +210,15 @@ def cmd_show(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """Run the read-only inspector."""
+    """Run the inspector: the API, plus the built UI if there is one."""
     try:
         import uvicorn
     except ModuleNotFoundError:
         print('the inspector needs its extra: pip install -e ".[api]"', file=sys.stderr)
         return 1
     from kb.api.app import create_app
+    from kb.api.web import resolve_dist
+    from kb.secrets import default_store
 
     _, sf = create_database(args.db)
     token = os.environ.get("KB_API_TOKEN") or None
@@ -233,7 +235,17 @@ def cmd_serve(args) -> int:
     if token is None:
         print("no KB_API_TOKEN set — serving unauthenticated on localhost only")
     print(f"inspector on http://{args.host}:{args.port}")
-    uvicorn.run(create_app(sf, token=token), host=args.host, port=args.port, log_level="warning")
+    if resolve_dist() is None:
+        # Not an error: the UI is a separate application, and plenty of uses of
+        # this process never want it. Say so once rather than letting / look
+        # broken.
+        print("no UI bundle found — / will explain how to build it (cd web && npm run build)")
+
+    # The secret store is wired in here because the API's source-configuration
+    # form needs somewhere to put a password; without it, saving a WebDAV
+    # source fails with a 503 that reads like a bug.
+    app = create_app(sf, token=token, secret_store=default_store())
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 

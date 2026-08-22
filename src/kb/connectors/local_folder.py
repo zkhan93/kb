@@ -107,7 +107,41 @@ class LocalFolderConnector:
 
     # -- connector interface ----------------------------------------------
 
-    def list_changes(self, cursor: str | None = None) -> ChangeBatch:
+    def check(self) -> CheckResult:
+        """Cheap: stat the root and read one level. Never walks the tree."""
+        if not self.root.exists():
+            return CheckResult(
+                ok=False, summary=f"{self.root} does not exist",
+                detail={"root": str(self.root)},
+            )
+        if not self.root.is_dir():
+            return CheckResult(
+                ok=False, summary=f"{self.root} is not a directory",
+                detail={"root": str(self.root)},
+            )
+        if not os.access(self.root, os.R_OK | os.X_OK):
+            return CheckResult(
+                ok=False,
+                summary=f"{self.root} is not readable by this process",
+                detail={"root": str(self.root)},
+            )
+        try:
+            top = list(os.scandir(self.root))
+        except OSError as exc:
+            return CheckResult(ok=False, summary=f"cannot read {self.root}: {exc}")
+        files = sum(1 for e in top if e.is_file())
+        dirs = sum(1 for e in top if e.is_dir())
+        return CheckResult(
+            ok=True,
+            summary=(
+                f"readable — {files} file{'' if files == 1 else 's'} and "
+                f"{dirs} folder{'' if dirs == 1 else 's'} at the top level"
+            ),
+            detail={"root": str(self.root), "top_level_files": files, "top_level_dirs": dirs},
+            capabilities=self.capabilities,
+        )
+
+    def list_changes(self, cursor: dict[str, Any] | None = None) -> ChangeBatch:
         """Full snapshot every time. There is no cheaper option here."""
         observations = [self._observe(p) for p in self._walk()]
         return ChangeBatch(
