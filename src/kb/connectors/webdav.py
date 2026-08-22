@@ -41,6 +41,30 @@ from kb.events import (
 
 DAV = "DAV:"
 OC = "http://owncloud.org/ns"
+#: The error-document namespaces every ownCloud-family server uses.
+DAV_ERROR_NS = {
+    "d": "DAV:",
+    "s": "http://sabredav.org/ns",
+    "o": "http://owncloud.org/ns",
+}
+
+#: Server-reported causes worth translating into an instruction. The first is
+#: the single most common way a self-hosted WebDAV source fails to connect:
+#: Nextcloud forbids the account password for DAV whenever 2FA is enabled, and
+#: answers with a bare 401 whose only clue is this exception name.
+DAV_AUTH_HINTS = {
+    "PasswordLoginForbidden": (
+        "this account's login password cannot be used for WebDAV, so an app "
+        "password is required. In Nextcloud: Settings -> Security -> Devices & "
+        "sessions -> Create new app password, then paste that here"
+    ),
+    "InvalidLogin": "the username or password is wrong",
+    "TwoFactorAuthRequired": (
+        "two-factor authentication is required for this session, which a WebDAV "
+        "client cannot satisfy — use an app password instead"
+    ),
+}
+
 NS = {"d": DAV, "oc": OC}
 
 #: Flavors whose servers issue a durable per-object id over DAV.
@@ -149,11 +173,31 @@ class WebDavConnector:
         verify: bool = True,
         timeout: float = 30.0,
         client: Any | None = None,
+        credential_source: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.root_path = "/" + root_path.strip("/") if root_path.strip("/") else "/"
         self.flavor = flavor
         self._base_path = urlsplit(self.base_url).path.rstrip("/")
+
+        # Kept so a 401 can say which account it tried and where the password
+        # came from. Never the password itself.
+        self.username = username
+        self.credential_source = credential_source
+
+        if username and not password:
+            # httpx turns auth=(user, None) into `b":".join(...)` and raises
+            # "sequence item 1: expected a bytes-like object, NoneType found",
+            # which says nothing about credentials. Refuse here instead.
+            raise WebDavError(
+                f"a username ({username!r}) was given with no password. "
+                + (
+                    f"The credential reference {credential_source} did not resolve."
+                    if credential_source
+                    else "Set password_ref to a credential reference (store:, env: "
+                    "or file:), or leave the username blank for a public share."
+                )
+            )
 
         if client is not None:
             self._client = client
@@ -161,7 +205,7 @@ class WebDavConnector:
             import httpx
 
             self._client = httpx.Client(
-                auth=(username, password) if username is not None else None,
+                auth=(username, password) if username and password else None,
                 timeout=timeout,
                 verify=verify,
                 follow_redirects=True,
@@ -182,16 +226,27 @@ class WebDavConnector:
             raise WebDavError("webdav source needs a base_url")
 
         password = None
+        source = None
         ref_value = config.get("password_ref") or config.get("app_password_ref")
         if ref_value:
             ref = CredentialRef.parse(ref_value)
             if ref is None:
                 raise WebDavError(f"malformed credential reference {ref_value!r}")
+            source = str(ref)
             password = ref.resolve(store)
             if password is None:
                 raise WebDavError(
                     f"credential {ref} is not set — export it before scanning"
                 )
+        else:
+            # A password given directly. Two callers do this: the API's
+            # "Test connection", which inlines what was just typed rather than
+            # writing it to the store before it is known to work, and a config
+            # with an inline secret — which the inspector flags as a
+            # misconfiguration but must still be able to *use*, because silently
+            # authenticating as nobody is worse than working while warned.
+            password = config.get("password") or config.get("app_password")
+            source = "the value supplied directly" if password else None
 
         return cls(
             base_url=base_url,
@@ -200,6 +255,7 @@ class WebDavConnector:
             root_path=config.get("root_path", "/"),
             flavor=config.get("flavor", "nextcloud"),
             verify=config.get("verify_tls", True),
+            credential_source=source,
         )
 
     # -- capabilities -----------------------------------------------------
@@ -239,14 +295,105 @@ class WebDavConnector:
         if response.status_code == 404:
             return []
         if response.status_code == 401:
-            raise WebDavError(
-                "authentication failed — check the username and the app password reference"
-            )
+            raise WebDavError(self._auth_failure_message(response))
         if response.status_code != 207:
+            # Same reasoning as the 401 path: a 403 on a locked account, a 423
+            # on a locked resource and a 507 over quota all look identical
+            # without the body the server took the trouble to send.
+            exception, detail = self._dav_error(response)
+            said = " ".join(x for x in (exception, detail) if x)
             raise WebDavError(
-                f"PROPFIND {path!r} returned {response.status_code}, expected 207 Multi-Status"
+                f"PROPFIND {path!r} returned {response.status_code}, expected 207 "
+                "Multi-Status" + (f" — the server said {said}" if said else "")
             )
         return list(self._parse(response.content))
+
+    @staticmethod
+    def _dav_error(response: Any | None) -> tuple[str | None, str | None]:
+        """The sabre/DAV error body, which says what is actually wrong.
+
+        Nextcloud, ownCloud and OpenCloud all answer a failed request with
+
+            <d:error><s:exception>...</s:exception>
+                     <s:message>...</s:message>
+                     <o:hint>...</o:hint></d:error>
+
+        and that body is the difference between guessing and knowing. A rejected
+        app password and an account password that is *not allowed* both arrive as
+        a bare 401; only the body distinguishes them.
+        """
+        if response is None:
+            return None, None
+        try:
+            root = ElementTree.fromstring(getattr(response, "content", b"") or b"")
+        except ElementTree.ParseError:
+            return None, None
+        if not root.tag.endswith("error"):
+            return None, None
+
+        def text(tag: str) -> str | None:
+            node = root.find(tag, DAV_ERROR_NS)
+            value = (node.text or "").strip() if node is not None else ""
+            return value or None
+
+        exception = text("s:exception")
+        detail = text("s:message") or text("o:hint")
+        # `OCA\DAV\Connector\Sabre\Exception\PasswordLoginForbidden` is a
+        # class path; the last segment is the part worth reading.
+        if exception:
+            exception = exception.replace("/", "\\").rsplit("\\", 1)[-1]
+        return exception, detail
+
+    def _auth_failure_message(self, response: Any | None = None) -> str:
+        """What to check, in the order worth checking it.
+
+        The credential resolving and the credential being *right* are different
+        failures, and a bare "authentication failed" cannot tell them apart —
+        so say which account was used and where its password came from, then
+        name the two things that are actually wrong most often. Nextcloud
+        rejects an account password outright when 2FA is on, and a base_url
+        missing the /remote.php/dav/files/<user> suffix 401s rather than 404s.
+        """
+        who = f"as {self.username!r}" if self.username else "anonymously"
+        got = (
+            f"The password came from {self.credential_source}, so it resolved — "
+            "it is the value that was rejected."
+            if self.credential_source
+            else "No password was sent."
+        )
+        # Who asked for credentials is the fastest way to tell "Nextcloud
+        # rejected you" from "something in front of Nextcloud rejected you" —
+        # a reverse proxy with its own basic auth is a common self-hosted
+        # arrangement and is otherwise invisible from here.
+        challenge = ""
+        if response is not None:
+            header = getattr(response, "headers", {}).get("www-authenticate")
+            if header:
+                challenge = f" The server's challenge was {header!r}."
+
+        # If the server said why, lead with that and stop guessing.
+        exception, detail = self._dav_error(response)
+        if exception in DAV_AUTH_HINTS:
+            return (
+                f"authentication failed {who}: {DAV_AUTH_HINTS[exception]} "
+                f"(the server said {exception}"
+                + (f": {detail}" if detail else "")
+                + ")."
+            )
+        if exception or detail:
+            said = " ".join(x for x in (exception, detail) if x)
+            return (
+                f"authentication failed {who}: the server said {said}. {got}{challenge}"
+            )
+
+        return (
+            f"authentication failed: the server rejected the request {who}. "
+            f"{got}{challenge} Check that the username is the account's login name "
+            "(not an email), that the password is an app password rather than the "
+            "account password — Nextcloud rejects the latter outright when 2FA is "
+            f"on — and that base_url is the full DAV path (got {self.base_url!r}; "
+            "it should end in /remote.php/dav/files/<username> for Nextcloud)."
+        )
 
     def _parse(self, payload: bytes) -> Iterator[dict[str, Any]]:
         try:

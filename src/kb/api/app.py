@@ -41,6 +41,7 @@ from kb.credentials import (
     inline_secret_keys,
     redact,
 )
+from kb.events import CheckResult
 from kb.processing import ProcessingService
 from kb.registry.models import (
     ContentObject,
@@ -203,7 +204,21 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(422, f"{exc.__class__.__name__}: {exc}") from exc
+            raise HTTPException(422, _readable(exc)) from exc
+
+    def _readable(exc: Exception) -> str:
+        """An error an operator reads, not a traceback line.
+
+        Our own connector errors are written for exactly this audience, so
+        prefixing them with "WebDavError: " only adds noise. Anything else keeps
+        its class name, because "ConnectError" or "SSLError" is the most useful
+        word in the sentence.
+        """
+        message = str(exc)
+        ours = type(exc).__module__.startswith("kb.")
+        if message and ours:
+            return message
+        return f"{exc.__class__.__name__}: {message}" if message else exc.__class__.__name__
 
     @app.post("/api/sources/check", dependencies=api)
     def check_unsaved(body: SourceBody) -> dict[str, Any]:
@@ -217,7 +232,17 @@ def create_app(
         for key, value in body.secrets.items():
             if value:
                 config[f"{key}_ref"] = "inline:probe"
-        connector = _build(body.kind, _probe_config(body, config))
+
+        # A configuration this connector cannot even be built from is an answer
+        # to "can I use this source?", not an HTTP error. Returning 422 here put
+        # a raw exception string in front of the operator instead of the probe
+        # box that exists to explain exactly this.
+        try:
+            connector = _build(body.kind, _probe_config(body, config))
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            return CheckResult(ok=False, summary=detail).as_dict()
+
         try:
             return connector.check().as_dict()
         finally:
@@ -366,7 +391,7 @@ def create_app(
         try:
             report = SyncService(session_factory).sync(connector, source_id)
         except Exception as exc:
-            raise HTTPException(502, f"{exc.__class__.__name__}: {exc}") from exc
+            raise HTTPException(502, _readable(exc)) from exc
         finally:
             close = getattr(connector, "close", None)
             if callable(close):
