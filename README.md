@@ -70,9 +70,19 @@ instead of a weekend.
 ## Try it
 
 ```bash
-uv venv && uv pip install -e ".[dev]"
-.venv/bin/python -m pytest -q
+make install
+make test
 ```
+
+Then start both halves with one command — API on :8000, UI on :5173, and one
+Ctrl-C stops both:
+
+```bash
+make dev
+```
+
+`make` with no target lists everything. Ports and database are overridable:
+`API_PORT=8080 DB=/tmp/kb.db make dev`.
 
 Configure a source, then scan it:
 
@@ -103,19 +113,24 @@ out of the database and out of every backup of it.
 
 ## Inspect it
 
-Build the UI once, then serve everything from one process:
+Populate a database with a realistic history — a rename, a move, an edit, a
+duplicate, a tombstone — and look at it:
 
 ```bash
-cd web && npm install && npm run build && cd ..
-.venv/bin/python -m kb.cli demo /tmp/kb-demo && .venv/bin/python -m kb.cli serve
+make demo
+make dev
 ```
 
-Or develop the two halves separately, which is the usual loop — Vite on 5173
-proxies `/api` to the Python process, so either half can restart alone:
+`make dev` runs the two halves as separate processes: uvicorn reloading on
+Python changes, and Vite on :5173 proxying `/api` back to it. Either half can
+restart without the other, which is the point of the split — if the UI ever
+needs something the API does not expose, that surfaces immediately as a missing
+endpoint.
+
+For the production shape instead — one process, built assets, no Node running:
 
 ```bash
-uvicorn kb.api.app:app_from_env --factory --port 8000
-cd web && npm run dev
+make serve
 ```
 
 Nothing breaks if the UI was never built: `/` then serves the build

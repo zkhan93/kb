@@ -29,6 +29,9 @@ src/
 
 ## Running it
 
+From the repository root, `make dev` starts this app and the API together and
+stops both with one Ctrl-C. That is the usual loop. Directly:
+
 ```bash
 npm install
 npm run dev      # http://localhost:5173, proxies /api to the Python process
