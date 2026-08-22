@@ -8,7 +8,7 @@ from pathlib import Path
 
 import os
 
-from kb import connectors
+from kb import connectors, env
 from kb.connectors.local_folder import LocalFolderConnector
 from kb.credentials import credential_statuses, inline_secret_keys, redact
 from kb.registry.models import Document, DocumentStatus, Source
@@ -304,8 +304,16 @@ def cmd_demo(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Before anything reads os.environ — which includes every `env:` credential
+    # reference a source might hold.
+    for line in env.report(*env.load()):
+        print(line, file=sys.stderr)
+
     ap = argparse.ArgumentParser(prog="kb", description="federated document intelligence")
-    ap.add_argument("--db", default=DEFAULT_DB)
+    # KB_DATABASE_URL, and therefore .env, is the same answer here as it is for
+    # the API. Without this the CLI would quietly read a different database
+    # than the inspector serving in the next terminal.
+    ap.add_argument("--db", default=os.environ.get("KB_DATABASE_URL") or DEFAULT_DB)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     src = sub.add_parser("source", help="configure sources").add_subparsers(

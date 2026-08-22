@@ -20,6 +20,10 @@ ALLOWED: dict[str, set[str]] = {
     # Credential references. A leaf utility: it resolves and redacts secrets
     # and must not know what a document is.
     "credentials": set(),
+    # `.env` loading. A leaf, and read only at an entrypoint: every other
+    # component keeps taking its configuration from os.environ, so there is
+    # exactly one config mechanism to reason about.
+    "env": set(),
     # A managed secret store. A leaf on purpose: it depends on nothing, so
     # nothing in the platform can reach a credential by accident. Note it is
     # NOT importable from connectors — a connector receives a resolved value or
@@ -42,11 +46,11 @@ ALLOWED: dict[str, set[str]] = {
     # never on a concrete connector.
     "sync": {"events", "registry", "identity", "processing", "connectors.base"},
     # Surfaces. Drive the orchestrator; never reach past it into identity.
-    "api": {"events", "registry", "sync", "processing", "retrieval", "credentials",
+    "api": {"events", "env", "registry", "sync", "processing", "retrieval", "credentials",
             "secrets", "connectors.factory"},
-    "mcp": {"events", "registry", "sync", "processing", "retrieval", "credentials",
+    "mcp": {"events", "env", "registry", "sync", "processing", "retrieval", "credentials",
             "secrets", "connectors.factory"},
-    "cli": {"events", "registry", "sync", "processing", "retrieval", "connectors",
+    "cli": {"events", "env", "registry", "sync", "processing", "retrieval", "connectors",
             "api", "credentials", "secrets"},
 }
 

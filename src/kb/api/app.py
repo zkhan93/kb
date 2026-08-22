@@ -20,6 +20,7 @@ is the boundary: configuration is editable, history is not.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -654,14 +655,20 @@ def app_from_env() -> FastAPI:
     """Entrypoint for `uvicorn kb.api.app:app_from_env --factory`.
 
     Reads: KB_DATABASE_URL, KB_API_TOKEN, KB_SECRETS_PATH / KB_DATA_DIR (via
-    the secret store) and KB_WEB_DIST (via the frontend resolver).
+    the secret store) and KB_WEB_DIST (via the frontend resolver) — any of which
+    may come from a `.env`, loaded here because this is an entrypoint. Variables
+    already exported win over the file.
 
     The secret store is wired in here, not left to the caller: without one the
     UI can display a source but not save its password, which is a confusing way
     to discover a missing argument.
     """
+    from kb import env
     from kb.registry.store import create_database
     from kb.secrets import default_store
+
+    for line in env.report(*env.load()):
+        print(line, file=sys.stderr)
 
     _, session_factory = create_database(os.environ.get("KB_DATABASE_URL", "sqlite:///kb.db"))
     return create_app(

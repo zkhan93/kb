@@ -118,6 +118,7 @@ only from those listed:
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
 | `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials` | identity, connectors |
 | `cli` | as `api`, plus `connectors` | identity |
+| `env` | *nothing* | everything — it is read once, at an entrypoint |
 | `web/` (not Python) | `/api` over HTTP | the entire source tree — it cannot import anything |
 
 Enforced by [`tests/test_layering.py`](../tests/test_layering.py), which fails

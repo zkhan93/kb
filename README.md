@@ -84,6 +84,32 @@ make dev
 `make` with no target lists everything. Ports and database are overridable:
 `API_PORT=8080 DB=/tmp/kb.db make dev`.
 
+## Configure it
+
+```bash
+cp .env.example .env && chmod 600 .env
+```
+
+Loaded at startup by `kb` and by the API — before anything reads the
+environment, which includes every `env:` credential reference a source holds.
+Precedence is the one you would guess, and it is tested:
+
+```
+--db flag  >  exported variable  >  .env  >  built-in default
+```
+
+So `KB_API_TOKEN=other kb serve` still does what it looks like it does with a
+`.env` sitting next to it. Nothing else in the codebase reads the file:
+components keep taking configuration from `os.environ`, so there is one
+mechanism to reason about and importing `kb` as a library reads no files.
+
+The startup line names the keys it loaded and never their values.
+`.env` holds real credentials by design, so its permissions are checked and a
+group- or world-readable file is called out.
+
+The web app reads none of this. It has no build-time configuration at all — only
+relative `/api` URLs — which is what lets one bundle be served from any origin.
+
 Configure a source, then scan it:
 
 ```bash

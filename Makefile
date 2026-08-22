@@ -15,7 +15,13 @@ SHELL := /bin/bash
 PY        := .venv/bin/python
 API_PORT  ?= 8000
 WEB_PORT  ?= 5173
-DB        ?= kb.db
+
+# Left empty on purpose. Setting it here would override KB_DATABASE_URL from a
+# .env, and an override you did not write is the worst kind. Pass DB=... to win
+# over both; otherwise .env decides, then the built-in sqlite:///kb.db.
+DB        ?=
+DB_ENV    := $(if $(DB),KB_DATABASE_URL="sqlite:///$(DB)",)
+DB_FLAG   := $(if $(DB),--db "sqlite:///$(DB)",)
 
 # Vite needs Node 20.19+. An older `node` first on PATH is the normal case when
 # nvm is installed, so resolve the version in .nvmrc rather than letting every
@@ -42,9 +48,10 @@ help:
 	  '  make install    Python dev install + npm install' \
 	  '  make build      build the UI into web/dist' \
 	  '  make test       pytest + svelte-check' \
-	  '  make demo       populate $(DB) with a realistic history to look at' \
+	  '  make demo       populate the database with a realistic history to look at' \
 	  '  make clean      remove build output and caches' \
 	  '' \
+	  '  Config comes from .env (see .env.example); the shell wins over it.' \
 	  '  Override: API_PORT=8080 WEB_PORT=3000 DB=/tmp/kb.db make dev'
 
 # -- the combined dev loop ----------------------------------------------------
@@ -57,7 +64,7 @@ dev: node web/node_modules
 	@trap 'kill 0' EXIT INT TERM; \
 	printf 'api  \342\206\222 http://127.0.0.1:%s   (reloads on save)\n' '$(API_PORT)'; \
 	printf 'web  \342\206\222 http://127.0.0.1:%s   \342\206\220 open this one\n\n' '$(WEB_PORT)'; \
-	KB_DATABASE_URL="sqlite:///$(DB)" $(PY) -m uvicorn kb.api.app:app_from_env \
+	$(DB_ENV) $(PY) -m uvicorn kb.api.app:app_from_env \
 	  --factory --host 127.0.0.1 --port $(API_PORT) --reload --reload-dir src & \
 	KB_API="http://127.0.0.1:$(API_PORT)" $(NODE) web/node_modules/vite/bin/vite.js \
 	  web --port $(WEB_PORT) --strictPort & \
@@ -66,7 +73,7 @@ dev: node web/node_modules
 # -- production shape: one process, built assets ------------------------------
 
 serve: build
-	@$(PY) -m kb.cli --db "$(DB)" serve --port $(API_PORT)
+	@$(PY) -m kb.cli $(DB_FLAG) serve --port $(API_PORT)
 
 # -- setup, build, test -------------------------------------------------------
 
@@ -90,7 +97,7 @@ test:
 	@$(PY) -m pytest -q && $(MAKE) --no-print-directory check
 
 demo:
-	@$(PY) -m kb.cli --db "$(DB)" demo /tmp/kb-demo
+	@$(PY) -m kb.cli $(DB_FLAG) demo /tmp/kb-demo
 
 clean:
 	@rm -rf web/dist src/kb/api/web_dist .pytest_cache .vite && \
