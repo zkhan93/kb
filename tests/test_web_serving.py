@@ -144,11 +144,22 @@ def test_the_backend_never_imports_the_frontend():
     src = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"
     # Naming npm in a help string is fine and useful — that is how an operator
     # learns what to run. Reaching for it is not.
-    forbidden = ("web/src", "node_modules", "package.json", "subprocess", "os.system")
-    offenders = [
-        f"{path.relative_to(src)}: {kw}"
-        for path in src.rglob("*.py")
-        for kw in forbidden
-        if kw in path.read_text()
-    ]
+    # Reaching into the frontend's files is forbidden everywhere.
+    frontend = ("web/src", "node_modules", "package.json")
+    # Shelling out is forbidden everywhere EXCEPT the process supervisor, whose
+    # whole job is to launch processes — and which, checked below, spawns only
+    # Python entrypoints and names no build tool.
+    shell_out = ("subprocess", "os.system")
+    offenders = []
+    for path in src.rglob("*.py"):
+        text = path.read_text()
+        rel = path.relative_to(src)
+        offenders += [f"{rel}: {kw}" for kw in frontend if kw in text]
+        if rel.as_posix() != "supervisor.py":
+            offenders += [f"{rel}: {kw}" for kw in shell_out if kw in text]
     assert not offenders, f"the backend reached into the frontend: {offenders}"
+
+    # The one process launcher must not become a build runner.
+    supervisor = (src / "supervisor.py").read_text()
+    for tool in ("npm", "vite", "run build", "web/"):
+        assert tool not in supervisor, f"supervisor.py must not invoke {tool!r}"

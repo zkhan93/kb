@@ -42,6 +42,13 @@ ALLOWED: dict[str, set[str]] = {
     # Enrichment. Reads and writes artifacts; knows nothing about sources.
     "processing": {"events", "registry"},
     "retrieval": {"events", "registry"},
+    # The background queue. Depends on the registry (its table) and, in its
+    # handlers, on the orchestrator and connector factory — it drives the core,
+    # it is not part of it.
+    "jobs": {"events", "registry", "sync", "connectors", "processing"},
+    # The process launcher for `kb up`. It shells out to entrypoints; it
+    # imports no platform code, so it depends on nothing.
+    "supervisor": set(),
     # The only place the layers meet. May depend on the connector *contract*,
     # never on a concrete connector.
     "sync": {"events", "registry", "identity", "processing", "connectors.base"},
@@ -51,7 +58,7 @@ ALLOWED: dict[str, set[str]] = {
     "mcp": {"events", "env", "registry", "sync", "processing", "retrieval", "credentials",
             "secrets", "connectors.factory"},
     "cli": {"events", "env", "registry", "sync", "processing", "retrieval", "connectors",
-            "api", "credentials", "secrets"},
+            "api", "credentials", "secrets", "jobs", "supervisor"},
 }
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -42,8 +42,43 @@ def create_database(url: str = "sqlite:///kb.db", *, echo: bool = False) -> tupl
     Postgres, where pgvector and full-text search will later live alongside it.
     """
     engine = create_engine(url, echo=echo)
+    if url.startswith("sqlite"):
+        _tune_sqlite(engine)
     Base.metadata.create_all(engine)
     return engine, sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def _tune_sqlite(engine: Engine) -> None:
+    """Make one SQLite file safe for several processes at once.
+
+    The whole run — API, workers, scheduler — shares one file, so the queue in
+    particular needs concurrent access to behave. Four pragmas, set on every
+    fresh connection:
+
+      * WAL: readers never block the single writer, and vice versa. Without it
+        a worker mid-write freezes every reader, and the UI stutters on each
+        job claim.
+      * busy_timeout: a writer that finds the lock held *waits* up to 5s
+        instead of raising "database is locked" immediately. This is what turns
+        SQLite's one-writer rule from an error into a queue.
+      * synchronous=NORMAL: the right durability/throughput point under WAL —
+        a crash can lose the last transaction, never corrupt the file.
+      * foreign_keys=ON: SQLite disables them per-connection by default.
+
+    The ceiling this does not lift: one writer at a time, one machine. That is
+    the accepted bound of the SQLite deployment; scaling workers across hosts is
+    a database-URL change away, not a rewrite, because everything above speaks
+    SQLAlchemy.
+    """
+
+    @event.listens_for(engine, "connect")
+    def _pragmas(dbapi_connection, _record):  # noqa: ANN001
+        cur = dbapi_connection.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
 
 
 class Registry:

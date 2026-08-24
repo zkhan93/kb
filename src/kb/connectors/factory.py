@@ -27,6 +27,14 @@ BUILDERS: dict[str, Callable[..., Any]] = {
 }
 
 #: Config keys each kind understands, for `kb source add` validation and help.
+#: Keys every source accepts regardless of kind — cross-cutting concerns the
+#: platform interprets, not the connector. Kept apart from per-kind SCHEMA so a
+#: connector never has to redeclare them.
+COMMON_SCHEMA: dict[str, str] = {
+    "refresh_seconds": "how often the scheduler enqueues a scan; 0 disables automatic scanning",
+}
+
+
 SCHEMA: dict[str, dict[str, str]] = {
     "local_folder": {
         "root": "absolute path to scan (required)",

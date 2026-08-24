@@ -7,7 +7,7 @@ what keeps a new provider a weekend of work rather than a project.
 """
 
 from kb.connectors.base import SourceConnector
-from kb.connectors.factory import SCHEMA, build, kinds
+from kb.connectors.factory import COMMON_SCHEMA, SCHEMA, build, kinds
 from kb.connectors.local_folder import LocalFolderConnector
 from kb.connectors.webdav import WebDavConnector
 
@@ -18,4 +18,5 @@ __all__ = [
     "build",
     "kinds",
     "SCHEMA",
+    "COMMON_SCHEMA",
 ]

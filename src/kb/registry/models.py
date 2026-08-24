@@ -91,7 +91,13 @@ class Document(Base):
     __tablename__ = "documents"
 
     document_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"), index=True)
+    # A provenance label, deliberately NOT a foreign key: a document outlives
+    # the source it came from. Purging a source removes its config and cursor
+    # but tombstones — rather than deletes — its documents, so "where did that
+    # lease go?" stays answerable after the source is gone. A hard FK would
+    # force the history to be destroyed with the config, which is the opposite
+    # of the guarantee.
+    source_id: Mapped[str] = mapped_column(String(64), index=True)
     source_object_id: Mapped[str | None] = mapped_column(String(512), default=None)
     """The provider's own stable ID, when it has one. NULL for tier 3 sources,
     where identity is resolved heuristically instead."""

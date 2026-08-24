@@ -38,7 +38,8 @@ def _parse_set(pairs: list[str]) -> dict[str, object]:
 
 def cmd_source_add(args) -> int:
     config = _parse_set(args.set)
-    unknown = set(config) - set(connectors.SCHEMA.get(args.kind, {}))
+    accepted = set(connectors.SCHEMA.get(args.kind, {})) | set(connectors.COMMON_SCHEMA)
+    unknown = set(config) - accepted
     if unknown:
         print(f"warning: unrecognised keys for {args.kind}: {', '.join(sorted(unknown))}",
               file=sys.stderr)
@@ -303,6 +304,47 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_up(args) -> int:
+    """Run the whole system in one container: surfaces + workers + scheduler."""
+    try:
+        import uvicorn  # noqa: F401 — the surfaces process needs it
+    except ModuleNotFoundError:
+        print('kb up needs the api extra: pip install -e ".[api]"', file=sys.stderr)
+        return 1
+    from kb import supervisor
+    from kb.jobs import ensure_schema
+
+    # Create the schema once, here, so no child races another to make the file.
+    engine, _ = create_database(args.db)
+    ensure_schema(engine)
+
+    # Children read the database URL from the environment; make them agree with
+    # whatever `up` was told to use.
+    os.environ["KB_DATABASE_URL"] = args.db
+    return supervisor.run(host=args.host, port=args.port, workers=args.workers)
+
+
+def cmd_jobs(args) -> int:
+    """Show the background queue: what is pending, running, done, failed."""
+    from kb.jobs import ensure_schema
+    from kb.jobs.queue import JobQueue
+
+    engine, sf = create_database(args.db)
+    ensure_schema(engine)
+    q = JobQueue(sf)
+    counts = q.counts()
+    if not counts:
+        print("no jobs yet")
+        return 0
+    print("  ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    for job in q.recent(args.limit):
+        when = job.updated_at.strftime("%H:%M:%S") if job.updated_at else ""
+        tail = f"  {job.last_error.splitlines()[-1]}" if job.last_error else ""
+        target = job.payload.get("source_id", "")
+        print(f"  {when}  {job.status:8} {job.kind}({target}) x{job.attempts}{tail}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # Before anything reads os.environ — which includes every `env:` credential
     # reference a source might hold.
@@ -356,6 +398,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("show", help="show one document in full")
     p.add_argument("document_id")
     p.set_defaults(fn=cmd_show)
+
+    p = sub.add_parser("up", help="run everything in one process group (surfaces + workers + scheduler)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--workers", type=int, default=2, help="number of file-crunching worker processes")
+    p.set_defaults(fn=cmd_up)
+
+    p = sub.add_parser("jobs", help="show the background job queue")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_jobs)
 
     p = sub.add_parser("serve", help="run the read-only inspector")
     p.add_argument("--host", default="127.0.0.1")
