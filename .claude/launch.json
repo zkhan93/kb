@@ -1,0 +1,22 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kb-api",
+      "runtimeExecutable": "/Users/zeeshankhan/repos/knowledge/.venv/bin/python",
+      "runtimeArgs": [
+        "/tmp/kbserve.py"
+      ],
+      "port": 8000
+    },
+    {
+      "name": "kb-web",
+      "runtimeExecutable": "/Users/zeeshankhan/.nvm/versions/node/v24.18.0/bin/node",
+      "runtimeArgs": [
+        "web/node_modules/vite/bin/vite.js",
+        "web"
+      ],
+      "port": 5173
+    }
+  ]
+}

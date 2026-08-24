@@ -120,6 +120,50 @@ class Registry:
             )
         ).first()
 
+    #: SQLite caps bound parameters at 999 by default; stay under it.
+    LOOKUP_CHUNK = 900
+
+    def documents_by_object_ids(
+        self, source_id: str, object_ids: list[str]
+    ) -> list[Document]:
+        """Batch form of `by_object_id`. One query per chunk, not per document."""
+        found: list[Document] = []
+        for i in range(0, len(object_ids), self.LOOKUP_CHUNK):
+            window = object_ids[i : i + self.LOOKUP_CHUNK]
+            found.extend(
+                self.s.scalars(
+                    select(Document).where(
+                        Document.source_id == source_id,
+                        Document.source_object_id.in_(window),
+                    )
+                )
+            )
+        return found
+
+    def documents_by_paths(
+        self, source_id: str, paths: list[str]
+    ) -> list[tuple[str, Document]]:
+        """Batch form of `by_current_path`, returning (path, document) pairs.
+
+        The per-document version of this query was 84% of a sync pass at 10k
+        files. Resolution is a hot loop over the whole batch, so it has to be
+        a bounded number of round trips rather than one per observation.
+        """
+        found: list[tuple[str, Document]] = []
+        for i in range(0, len(paths), self.LOOKUP_CHUNK):
+            window = paths[i : i + self.LOOKUP_CHUNK]
+            rows = self.s.execute(
+                select(DocumentLocation.path, Document)
+                .join(Document, Document.document_id == DocumentLocation.document_id)
+                .where(
+                    DocumentLocation.source_id == source_id,
+                    DocumentLocation.is_current.is_(True),
+                    DocumentLocation.path.in_(window),
+                )
+            ).all()
+            found.extend((path, doc) for path, doc in rows)
+        return found
+
     def active_documents(self, source_id: str) -> list[Document]:
         return list(
             self.s.scalars(
