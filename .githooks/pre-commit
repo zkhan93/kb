@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Refuses a commit whose staged changes contain something that looks like a secret.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+
+# Files that must never be committed, whatever they contain.
+bad=$(git diff --cached --name-only --diff-filter=AM | grep -E '(^|/)(\.env|.*\.env\.local|.*\.db|.*\.db-wal|.*\.key|.*\.pem|secrets\.json|app-token\.txt|inspector-token|settings\.local\.json)$' || true)
+if [ -n "$bad" ]; then
+  printf 'Refusing to commit files that hold secrets or local state:\n%s\n' "$bad" >&2
+  exit 1
+fi
+
+args=(git /repo --staged --config /repo/.gitleaks.toml --redact --exit-code 1)
+if command -v gitleaks >/dev/null; then
+  cd "$root" && gitleaks "${args[@]/\/repo/.}"
+elif command -v docker >/dev/null; then
+  docker run --rm -v "$root:/repo" -w /repo ghcr.io/gitleaks/gitleaks:v8.28.0 "${args[@]}"
+else
+  echo 'pre-commit: install gitleaks or docker to scan for secrets' >&2
+  exit 1
+fi

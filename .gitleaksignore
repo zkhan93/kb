@@ -1,0 +1,3 @@
+# Reviewed false positives (gitleaks fingerprints). Add a line here only after checking the match by hand.
+# demo fixture in an old commit: a made-up Dropbox app_key
+f44d69fc3cce9586fb4df4eb9c31ba8016b66fdd:src/kb/cli.py:generic-api-key:186

@@ -1,0 +1,63 @@
+# kb + MedVault on one machine (e.g. the NAS). Images come from GHCR, built by CI.
+#
+#   cp .env.example .env && chmod 600 .env   # then fill it in
+#   docker compose up -d
+#
+# Updating:  docker compose pull && docker compose up -d
+# Everything that matters lives under ${DATA_DIR}; back that folder up.
+#
+# Compose reads .env to fill in the values below. Each service gets only its own: MedVault
+# never sees the storage passwords or the AI key, and kb never sees MedVault's.
+
+name: kb
+
+services:
+  kb:
+    image: ${REGISTRY:-ghcr.io/zkhan93}/kb:${KB_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      KB_API_TOKEN: ${KB_API_TOKEN:?set KB_API_TOKEN in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      KB_OLLAMA_URL: ${KB_OLLAMA_URL:-}
+      KB_NEXTCLOUD_APP_PASSWORD: ${KB_NEXTCLOUD_APP_PASSWORD:-}
+      KB_DATABASE_URL: sqlite:////data/kb.db
+      KB_DATA_DIR: /data
+      KB_SECRET_KEY_FILE: /secrets/kb.key
+    # Both folders must be owned by uid 10001 (kb runs as that user): see README.
+    # The key stays out of /data on purpose; kb refuses a key inside its data dir.
+    volumes:
+      - ${DATA_DIR:-./data}/kb:/data
+      - ${DATA_DIR:-./data}/kb-secrets:/secrets
+    ports: ["${KB_PORT:-8000}:8000"]
+
+  medvault:
+    image: ${REGISTRY:-ghcr.io/zkhan93}/medvault:${MEDVAULT_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://medvault:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/medvault
+      KB_URL: http://kb:8000
+      KB_TOKEN: ${KB_TOKEN:-}
+      APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      MCP_TOKEN: ${MCP_TOKEN:-}
+      AI_PROVIDER: ${AI_PROVIDER:-claude}
+      SCAN_INTERVAL_SECONDS: ${SCAN_INTERVAL_SECONDS:-60}
+    ports: ["${MEDVAULT_PORT:-8090}:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      kb: { condition: service_started }
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: medvault
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: medvault
+    volumes:
+      - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medvault"]
+      interval: 5s
+      retries: 10

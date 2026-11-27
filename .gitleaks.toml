@@ -1,0 +1,13 @@
+# Secret scanning for this repo: CI (.github/workflows/secrets.yml) and the pre-commit hook (.githooks/pre-commit).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Values that are fake on purpose"
+regexTarget = "line"
+regexes = [
+  '''kbapp_test_''',
+  '''mcp-test-token-0123456789abcdef''',
+  '''test-jwt-secret-that-is-at-least-32-chars''',
+  '''Dropbox: DeletedMetadata''', # a docstring in tests/, not a token
+]

@@ -1,0 +1,22 @@
+# Backing services for local development (kb runs separately; see README): `docker compose -f docker-compose.dev.yml up -d`,
+# then run the API with `npm run start:dev` in api/ and the UI with `npm start` in web/.
+# Ports are offset so they don't collide with other local databases.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: medvault
+      POSTGRES_PASSWORD: medvault
+      POSTGRES_DB: medvault
+    ports: ["55432:5432"]
+    volumes: [dev-postgres:/var/lib/postgresql/data]
+
+  # Stand-in for Nextcloud/OpenCloud. Files land in ./dev-webdav on the host.
+  webdav:
+    image: rclone/rclone:latest
+    command: serve webdav /data --addr :8080 --user dev --pass dev
+    ports: ["58080:8080"]
+    volumes: [./dev-webdav:/data]
+
+volumes:
+  dev-postgres:

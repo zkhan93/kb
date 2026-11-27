@@ -13,3 +13,7 @@ src/kb/api/web_dist/
 
 # vite scratch, if a dev server is ever started from the repo root
 .vite/
+
+# deploy/: a filled-in .env and the data folder live next to the compose file on the NAS
+deploy/.env
+deploy/data/
