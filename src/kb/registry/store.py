@@ -101,6 +101,11 @@ class Registry:
         if src is None:
             src = Source(id=source_id, kind=kind, name=name, config=config or {})
             self.s.add(src)
+        elif config is not None:
+            # Re-registering with config is an update (`kb source add` on an
+            # existing id). Without config — the sync orchestrator re-asserting
+            # a source it was handed — the stored config is left alone.
+            src.config = config
         src.capabilities = capabilities.as_dict()
         self.s.flush()
         return src

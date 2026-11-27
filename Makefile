@@ -78,7 +78,7 @@ serve: build
 # -- setup, build, test -------------------------------------------------------
 
 install: $(PY) node
-	@$(PY) -m pip install -q -e ".[dev,api,webdav]" && \
+	@$(PY) -m pip install -q -e ".[dev,api,webdav,ai]" && \
 	$(NPM) --prefix web install --no-audit --no-fund
 
 $(PY):

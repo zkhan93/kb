@@ -101,25 +101,25 @@ def test_nothing_is_reported_by_value(tmp_path, monkeypatch):
     assert any("KB_API_TOKEN" in line for line in lines)
 
 
-def test_the_search_stops_at_a_project_root(tmp_path, monkeypatch):
-    """Running `kb` from a subdirectory must not pick up ~/.env.
+def test_only_the_working_directory_env_is_read(tmp_path, monkeypatch):
+    """kb holds credentials; it must not pick up another project's secrets.
 
-    Walking to the filesystem root would eventually find someone's home
-    directory file and apply it, which is a genuinely bad surprise.
+    Regression: run from `medvault/dev-kb`, kb walked up and loaded MedVault's
+    `.env` (JWT secret, database password) into its own process.
     """
     monkeypatch.delenv("KB_ENV_FILE", raising=False)
-    (tmp_path / ".env").write_text("KB_OUTSIDE=1\n")
-    project = tmp_path / "project"
-    (project / "sub").mkdir(parents=True)
-    (project / "pyproject.toml").write_text("")
+    (tmp_path / ".env").write_text("OTHER_PROJECT_SECRET=1\n")
+    (tmp_path / ".git").mkdir()
+    here = tmp_path / "dev-kb"
+    here.mkdir()
 
-    assert env.find(project / "sub") is None
+    assert env.find(here) is None
 
-    (project / ".env").write_text("KB_INSIDE=1\n")
-    assert env.find(project / "sub") == project / ".env"
+    (here / ".env").write_text("KB_INSIDE=1\n")
+    assert env.find(here) == here / ".env"
 
 
-def test_an_explicit_file_wins_over_the_search(tmp_path, monkeypatch):
+def test_an_explicit_file_wins(tmp_path, monkeypatch):
     named = tmp_path / "deploy.env"
     named.write_text("KB_NAMED=1\n")
     monkeypatch.setenv("KB_ENV_FILE", str(named))

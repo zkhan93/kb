@@ -1,5 +1,12 @@
 # Architecture
 
+> **Status (Nov 2026):** describes the code as it is — identity engine,
+> registry, connectors, processing DAG, layering rule — and that code is the
+> foundation we keep. Planned parts written for the earlier enterprise framing
+> are **superseded** by [VISION.md](../VISION.md) and
+> [core-design.md](core-design.md): Dropbox/SharePoint first, webhook ingress,
+> Celery/MinIO, local-AI-only, and the retrieval/MCP layers (§4.7, §7, §11).
+
 Companion to [VISION.md](../VISION.md). The vision says *what* and *why*; this
 says *how the pieces fit* and, for each piece, what it is deliberately not
 allowed to know.
@@ -110,14 +117,16 @@ only from those listed:
 | `events` | *nothing* | everything |
 | `credentials` | *nothing* | the registry, documents |
 | `secrets` | *nothing* | the registry, **and connectors** — a connector receives a resolved value, it never goes looking |
+| `access` | `registry` | connectors, HTTP — app tokens and grants are policy, usable from the CLI without the web stack |
+| `extraction` | `events`, `registry`, `access` | connectors, HTTP — it is handed a content loader and never reaches storage itself |
 | `connectors/` | `events`, `credentials` | **the registry** |
 | `registry/` | `events` | identity, processing, connectors |
 | `identity` | `events`, `registry` | **connectors**, processing |
 | `processing` | `events`, `registry` | connectors, identity |
 | `retrieval/` | `events`, `registry` | connectors, identity |
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
-| `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials` | identity, connectors |
-| `cli` | as `api`, plus `connectors` | identity |
+| `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials`, `secrets`, `access`, `extraction`, `connectors.factory` | identity, concrete connectors |
+| `cli` | as `api`, plus `connectors`, `jobs`, `supervisor` | identity |
 | `env` | *nothing* | everything — it is read once, at an entrypoint |
 | `web/` (not Python) | `/api` over HTTP | the entire source tree — it cannot import anything |
 
@@ -663,8 +672,8 @@ document-exfiltration endpoint.
 
 ## 11. Provider notes
 
-Full findings: [`research/dropbox.md`](research/dropbox.md),
-[`research/sharepoint.md`](research/sharepoint.md). The constraints that shaped
+Full findings: [`archive/research/dropbox.md`](archive/research/dropbox.md),
+[`archive/research/sharepoint.md`](archive/research/sharepoint.md). The constraints that shaped
 the architecture above:
 
 **Dropbox** — tier 1. Stable ids across rename and move; real delta cursor;

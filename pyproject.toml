@@ -5,6 +5,7 @@ description = "Federated document-intelligence platform: durable file identity a
 requires-python = ">=3.11"
 dependencies = [
     "sqlalchemy>=2.0",
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]
@@ -12,6 +13,8 @@ dropbox = ["dropbox>=12.0"]
 sharepoint = ["msal>=1.28", "httpx>=0.27"]
 webdav = ["httpx>=0.27"]
 api = ["fastapi>=0.115", "uvicorn>=0.30"]
+# AI extraction for app profiles. Ollama needs poppler's pdftoppm for PDFs.
+ai = ["anthropic>=2.0", "jsonschema>=4.0", "httpx>=0.27"]
 postgres = ["psycopg[binary]>=3.1"]
 dev = ["pytest>=8.0", "httpx>=0.27", "wsgidav>=4.3", "cheroot>=10"]
 

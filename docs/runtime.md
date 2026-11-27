@@ -1,5 +1,9 @@
 # Runtime: one container, a few processes
 
+> **Status (Nov 2026):** accurate for today's code (SQLite, one process
+> group). The agreed direction moves state and the queue to Postgres — see
+> [core-design.md](core-design.md) §4 and §10.
+
 The whole system runs from one image with one command:
 
 ```bash

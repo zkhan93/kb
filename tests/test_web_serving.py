@@ -155,6 +155,11 @@ def test_the_backend_never_imports_the_frontend():
         text = path.read_text()
         rel = path.relative_to(src)
         offenders += [f"{rel}: {kw}" for kw in frontend if kw in text]
+        if rel.as_posix() == "extraction/providers.py":
+            # The local-AI path renders PDF pages with poppler. That one
+            # program, and nothing from the frontend toolchain.
+            assert '["pdftoppm"' in text and not any(t in text for t in ("npm", "node", "vite"))
+            continue
         if rel.as_posix() != "supervisor.py":
             offenders += [f"{rel}: {kw}" for kw in shell_out if kw in text]
     assert not offenders, f"the backend reached into the frontend: {offenders}"

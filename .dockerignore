@@ -1,0 +1,16 @@
+# Only what the kb image needs goes into the build context. Secrets above all:
+# nothing local (.env, databases, keys) may end up in an image layer.
+*
+!pyproject.toml
+!README.md
+!src/
+!web/
+src/**/__pycache__
+src/**/*.py[cod]
+src/kb/api/web_dist/
+web/node_modules/
+web/dist/
+**/.env
+**/.env.*
+**/*.db
+**/*.key

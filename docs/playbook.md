@@ -1,8 +1,15 @@
 # Playbook: what makes this work, and what to reuse
 
+> **Status (Nov 2026):** written for the earlier framing — an enterprise
+> search product over investor documents in Dropbox. The engineering lessons
+> (Part 2), provider traps (Part 3) and open defects (Part 5) still apply. The
+> product priorities in Part 1 do not: for what kb is now, read
+> [VISION.md](../VISION.md). Note one reversal: the queue moves *into*
+> Postgres at household scale (Tier C row), deliberately.
+
 Distilled from ~16,000 lines of adversarial research across twenty-plus
 products, two provider APIs, and six sync engines
-([`research/`](research/)). This document is the *transferable* part: the
+([`archive/research/`](archive/research/)). This document is the *transferable* part: the
 features that decide whether the product succeeds, and the engineering lessons
 that outlive it.
 
@@ -285,8 +292,8 @@ you will answer the wrong ones.
 # Part 3 — Provider trap catalogue
 
 Indexed for the next connector. Full detail in
-[`research/dropbox.md`](research/dropbox.md) and
-[`research/sharepoint.md`](research/sharepoint.md).
+[`archive/research/dropbox.md`](archive/research/dropbox.md) and
+[`archive/research/sharepoint.md`](archive/research/sharepoint.md).
 
 ## Dropbox
 

@@ -91,9 +91,9 @@ class Worker:
 def default_handlers() -> dict[str, Handler]:
     """Wire job kinds to what they do. Kept here so the worker module is the one
     place that knows the catalogue of background work."""
-    from kb.jobs.handlers import scan_source
+    from kb.jobs.handlers import extract_owed, scan_source
 
-    return {"scan": scan_source}
+    return {"scan": scan_source, "extract": extract_owed}
 
 
 def main() -> int:

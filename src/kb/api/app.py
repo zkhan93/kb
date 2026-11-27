@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from kb.api.v1 import build_router as build_v1_router
 from kb.api.web import missing_page, resolve_dist
 from kb.connectors.factory import SCHEMA as KIND_SCHEMA
 from kb.connectors.factory import build as build_connector
@@ -662,6 +663,9 @@ def create_app(
             return {"processors": registered, "content_objects": total_content}
 
     # -- the page ---------------------------------------------------------
+
+    # The app-facing API: scoped app tokens, not the operator token.
+    app.include_router(build_v1_router(session_factory, secret_store))
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:

@@ -15,6 +15,9 @@ from kb.jobs.models import Job, JobStatus
 from kb.jobs.queue import JobQueue
 from kb.jobs.scheduler import Scheduler
 from kb.jobs.worker import Worker
+from kb.credentials import CredentialRef
+from kb.events import Capabilities
+from kb.registry.models import Source
 from kb.registry.store import Registry, create_database
 
 
@@ -176,6 +179,66 @@ def test_scheduler_enqueues_due_sources_once(q):
     assert sched.tick() == 1
     # Second tick before the scan runs: dedup means no pile-up.
     assert sched.tick() == 0
-    job = q.recent(1)[0]
+    (job,) = [j for j in q.recent(10) if j.kind == "scan"]
     assert job.payload["source_id"] == "nc"
     assert job.dedup_key == "scan:nc"
+
+
+def test_a_scan_job_can_resolve_credentials_set_in_the_ui(tmp_path, monkeypatch):
+    """A `store:` credential must resolve in a worker, not only in the API."""
+    from kb.jobs import handlers
+    from kb.secrets import MemorySecretStore
+
+    _, sf = create_database(f"sqlite:///{tmp_path/'kb.db'}")
+    with sf() as s:
+        Registry(s).register_source(
+            "nc", "webdav", "Nextcloud", Capabilities(),
+            config={"base_url": "https://cloud.invalid/dav", "password_ref": "store:nc.password"},
+        )
+        s.commit()
+
+    store = MemorySecretStore({"nc.password": "app-password"})
+    seen = {}
+
+    def fake_build(kind, config, secret_store=None):
+        seen["password"] = (
+            CredentialRef.parse(config["password_ref"]).resolve(secret_store)
+        )
+        raise RuntimeError("stop before any network")
+
+    monkeypatch.setattr(handlers.secrets, "default_store", lambda: store)
+    monkeypatch.setattr(handlers.connectors, "build", fake_build)
+    with pytest.raises(RuntimeError, match="stop before any network"):
+        handlers.scan_source({"source_id": "nc"}, sf)
+    assert seen["password"] == "app-password"
+
+
+def test_scheduler_survives_a_source_scanned_in_an_earlier_process(tmp_path):
+    """SQLite returns stored datetimes naive; `now` is aware. Regression for a
+    crash in `kb up` once any source had been scanned."""
+    url = f"sqlite:///{tmp_path/'kb.db'}"
+    _, sf = create_database(url)
+    with sf() as s:
+        src = Registry(s).register_source(
+            "nc", "local_folder", "x", Capabilities(), config={"refresh_seconds": 15}
+        )
+        src.last_synced_at = datetime.now(tz=UTC) - timedelta(seconds=60)
+        s.commit()
+
+    engine, fresh = create_database(url)  # a new process: values come from disk
+    ensure_schema(engine)
+    with fresh() as s:
+        loaded = s.get(Source, "nc").last_synced_at
+    assert loaded.tzinfo is not None
+    assert Scheduler(fresh).tick() == 1
+
+
+def test_re_registering_with_config_updates_it(tmp_path):
+    _, sf = create_database(f"sqlite:///{tmp_path/'kb.db'}")
+    with sf() as s:
+        Registry(s).register_source("nc", "local_folder", "x", Capabilities(), config={"root": "/a"})
+        Registry(s).register_source("nc", "local_folder", "x", Capabilities(), config={"root": "/a", "refresh_seconds": 15})
+        Registry(s).register_source("nc", "local_folder", "x", Capabilities())  # no config: unchanged
+        s.commit()
+    with sf() as s:
+        assert s.get(Source, "nc").config == {"root": "/a", "refresh_seconds": 15}

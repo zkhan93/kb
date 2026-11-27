@@ -1,26 +1,27 @@
-# kb — federated document intelligence
+# kb — file intelligence for self-hosted apps
 
-Connect to any storage provider, maintain a durable source-independent identity
-for every document, and enrich them with local AI — without ever touching the
-originals.
+kb reads your files so your apps don't have to. It watches the storage you
+already run (Nextcloud now, OpenCloud next) over WebDAV, keeps a durable
+identity for every file through renames, moves and edits, and produces the
+facts inside them — text, pages, summaries, entities, dates, app-specific
+extractions, search — once, with provenance, for any app that asks.
 
-- [VISION.md](VISION.md) — what we are building and why. **The core product is
-  not RAG**; it is a durable file-intelligence indexer. Vector search,
-  PageIndex, and chat are add-ons that plug into it.
-- [docs/architecture.md](docs/architecture.md) — how the pieces fit, what each
-  component is deliberately not allowed to know, and the contracts between them.
-- [docs/playbook.md](docs/playbook.md) — the features that decide success and
-  the reusable learnings behind them, distilled from the research below.
-- [docs/research/](docs/research/) — verified provider API findings and the
-  adversarial competitive survey that shaped the design.
+Storage keeps the files. kb keeps the facts. Apps (MedVault, and an
+identity/education/career app next) own meaning, rules and corrections.
 
-## Status — M1 core, working
+- [VISION.md](VISION.md) — what kb is, what it is not, and why.
+- [docs/core-design.md](docs/core-design.md) — how apps consume kb: extraction
+  profiles, runs, events, the data model, the MedVault migration, open
+  questions and the first milestone. **Start here for what is next.**
+- [docs/architecture.md](docs/architecture.md) — how today's code fits together
+  and the layering rule that keeps it honest.
+- [docs/runtime.md](docs/runtime.md) — how today's code runs.
+- [docs/playbook.md](docs/playbook.md) — engineering lessons and provider traps.
 
-The founding rule holds end to end:
+## Status
 
-> A file's identity must be independent of its current path, filename, or provider.
-
-Verified at both capability extremes (14 tests, `pytest`):
+**Built and tested — the identity foundation.** A file's identity is
+independent of its path, name and provider (14 tests, `pytest`):
 
 | Exit criterion | Behaviour |
 |---|---|
@@ -33,6 +34,23 @@ Verified at both capability extremes (14 tests, `pytest`):
 | duplicate | processing reused (including across providers) |
 | folder rename | entire subtree rebased; providers emit no descendant entries |
 | folder delete | cascade to every descendant, each tombstoned |
+
+**Built — the app contract, slice 1** ([core-design §5](docs/core-design.md)):
+scoped app tokens (`kb app add medvault --grant nextcloud:/Medical`),
+`/v1/sources`, `/v1/documents`, `/v1/changes` and originals streamed through
+kb, so apps never touch storage. Storage credentials are encrypted at rest with
+the key kept outside the data directory. No code path writes to storage, which
+is enforced by a test.
+
+**Built — profiles and results, slice 2:** apps register an extraction
+profile (JSON Schema + prompt + model); kb runs Claude, a local Ollama model,
+or a free `mock`, once per file content, and reports results through
+`/v1/changes`. Changing a profile marks old results stale; nothing re-runs
+until the app asks for a backfill.
+
+**Not built yet:** the shared content layer (text, pages, summaries,
+entities), search, MCP, and purging results 30 days after a delete.
+Storage is SQLite.
 
 ## Layout
 
@@ -90,7 +108,7 @@ make dev
 cp .env.example .env && chmod 600 .env
 ```
 
-Loaded at startup by `kb` and by the API — before anything reads the
+Read from the working directory only (or from `KB_ENV_FILE`) — kb never searches parent folders, so it can't pick up another project's secrets. Loaded at startup by `kb` and by the API — before anything reads the
 environment, which includes every `env:` credential reference a source holds.
 Precedence is the one you would guess, and it is tested:
 
@@ -143,6 +161,55 @@ Secrets are never stored. `kb source add` **refuses** a literal password and
 tells you to pass a reference (`env:` or `file:`) instead, so the value stays
 out of the database and out of every backup of it.
 
+## Run kb for an app
+
+Apps read from kb, never from storage. To run kb locally for MedVault against
+its dev WebDAV (rclone on `http://localhost:58080`, user `dev`/`dev`):
+
+```bash
+export KB_DEV_WEBDAV_PASSWORD=dev
+kb source add devdav --kind webdav \
+  --set base_url=http://localhost:58080 --set username=dev \
+  --set password_ref=env:KB_DEV_WEBDAV_PASSWORD \
+  --set root_path=/Medical --set flavor=generic --set refresh_seconds=60
+kb scan devdav
+kb app add medvault --grant devdav:/Medical      # prints the token once
+kb up                                            # API on :8000, rescans on schedule
+```
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8000/v1/folders?path=/Medical'
+```
+
+`flavor=generic` because rclone has no stable file ids; identity then pairs by
+content hash. Against real Nextcloud use `flavor=nextcloud` and an app
+password. The contract is [docs/core-design.md §5](docs/core-design.md); the
+OpenAPI spec is at `/api/openapi.json`.
+
+## Run it in Docker
+
+The root `Dockerfile` builds one image running `kb up`: API and UI, workers and
+scheduler, on port 8000. State goes in two volumes, kept apart so a copy of the
+data cannot decrypt the storage passwords in it:
+
+| Mount | Holds |
+| --- | --- |
+| `/data` | `kb.db` and the encrypted secret store |
+| `/secrets` | `kb.key`, created at first start (or set `KB_SECRET_KEY` and skip this mount) |
+
+```bash
+docker build -t kb .
+```
+
+```bash
+docker run -p 8000:8000 -e KB_API_TOKEN=... -v kb-data:/data -v kb-secrets:/secrets kb
+```
+
+It refuses to start without `KB_API_TOKEN`. `GET /api/health` needs no token
+and backs the image's `HEALTHCHECK`. Back up `/secrets` somewhere other than
+where `/data` goes: lose the key and every stored password must be entered
+again.
+
 ## Inspect it
 
 Populate a database with a realistic history — a rename, a move, an edit, a
@@ -191,8 +258,6 @@ text, which are as sensitive as the documents themselves.
 |---|---|---|---|
 | `local_folder` | content hash | full scan | the capability floor, kept for tests |
 | `webdav` | `oc:fileid` on Nextcloud/ownCloud, else content hash | full scan | ETag avoids re-reading unchanged files |
-| `dropbox` | planned | delta + webhooks | research in `docs/research/dropbox.md` |
-| `sharepoint` | planned | Graph delta | research in `docs/research/sharepoint.md` |
 
 ## Adding a provider
 
@@ -221,11 +286,6 @@ pairing when they do not.
 
 ## Next
 
-- Vector store and PageIndex plugins (they appear in the pipeline view on
-  registration)
-- Dropbox connector (delta feed + webhooks; the primary corpus)
-- SharePoint / Graph connector
-- Real extraction (Docling, Tika, OCR) and LLM enrichment behind the existing
-  processor interface
-- Postgres + FTS + pgvector; two-level retrieval; MCP surface over the same
-  service layer
+Slice 3 ([core-design §11](docs/core-design.md)): the shared layer — text
+layer, page images, classification, summaries, entities, dates — then
+Postgres, embeddings and search, and kb's MCP server.

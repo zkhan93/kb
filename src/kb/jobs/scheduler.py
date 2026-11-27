@@ -72,6 +72,10 @@ class Scheduler:
                 )
                 if job_id is not None:
                     enqueued += 1
+        # Profiles registered or backfills requested since the last pass. A
+        # pass with nothing owed reads a few rows and calls no model. Not
+        # counted: the return value is scans enqueued.
+        self.queue.enqueue("extract", {}, dedup_key="extract")
         return enqueued
 
     def run_forever(self) -> None:

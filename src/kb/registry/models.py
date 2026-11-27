@@ -30,6 +30,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 
 def _uuid() -> str:
@@ -42,6 +43,32 @@ def _now() -> datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """A timestamp that is always timezone-aware UTC in Python.
+
+    `DateTime(timezone=True)` keeps the zone on Postgres but SQLite stores the
+    wall time and hands back a *naive* value — so a fresh process comparing a
+    stored time with `datetime.now(tz=UTC)` raised TypeError, and API
+    timestamps went out without an offset. Values are normalised to UTC going
+    in and marked UTC coming out, on every backend.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect) -> datetime | None:  # noqa: ANN001
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)  # kb only ever writes UTC
+        return value.astimezone(UTC)
+
+    def process_result_value(self, value: datetime | None, dialect) -> datetime | None:  # noqa: ANN001
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 class DocumentStatus(str, Enum):
@@ -70,8 +97,8 @@ class Source(Base):
     {drive_id: deltaLink} plus a site-discovery watermark — library creation
     appears in no drive's delta at all. Dropbox needs one cursor per namespace
     once a team space is involved. Only the connector interprets this."""
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
 
 
 class ContentObject(Base):
@@ -82,7 +109,7 @@ class ContentObject(Base):
     content_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
     size: Mapped[int | None] = mapped_column(Integer, default=None)
     mime_type: Mapped[str | None] = mapped_column(String(255), default=None)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
 
 class Document(Base):
@@ -102,9 +129,9 @@ class Document(Base):
     """The provider's own stable ID, when it has one. NULL for tier 3 sources,
     where identity is resolved heuristically instead."""
     status: Mapped[str] = mapped_column(String(16), default=DocumentStatus.ACTIVE.value)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
 
     locations: Mapped[list[DocumentLocation]] = relationship(
         back_populates="document", cascade="all, delete-orphan", lazy="selectin"
@@ -145,8 +172,8 @@ class DocumentLocation(Base):
     name: Mapped[str] = mapped_column(String(512))
     parent_path: Mapped[str] = mapped_column(Text)
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)
-    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    valid_from: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    valid_to: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
 
     document: Mapped[Document] = relationship(back_populates="locations")
 
@@ -164,9 +191,9 @@ class DocumentVersion(Base):
     sequence: Mapped[int] = mapped_column(Integer, default=1)
     source_etag: Mapped[str | None] = mapped_column(String(512), default=None)
     size: Mapped[int | None] = mapped_column(Integer, default=None)
-    modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    modified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
     document: Mapped[Document] = relationship(back_populates="versions")
 
@@ -191,7 +218,7 @@ class DerivedArtifact(Base):
     config_hash: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(32), default="completed")
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
     __table_args__ = (
         UniqueConstraint(
@@ -221,7 +248,7 @@ class DocumentEventLog(Base):
     version_id: Mapped[str | None] = mapped_column(String(36), default=None)
     content_hash: Mapped[str | None] = mapped_column(String(128), default=None)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
 
 class SourceFolder(Base):
@@ -244,7 +271,7 @@ class SourceFolder(Base):
     source_object_id: Mapped[str | None] = mapped_column(String(512), default=None)
     path: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(String(512))
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
     __table_args__ = (
         UniqueConstraint("source_id", "source_object_id", name="uq_folder_source_object"),
@@ -281,7 +308,7 @@ class HashLedger(Base):
     source_etag: Mapped[str] = mapped_column(String(512))
     content_hash: Mapped[str] = mapped_column(String(80))
     size: Mapped[int | None] = mapped_column(Integer, default=None)
-    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
 
 class ConnectorState(Base):
@@ -305,4 +332,141 @@ class ConnectorState(Base):
     source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     key: Mapped[str] = mapped_column(String(512), primary_key=True)
     value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class App(Base):
+    """A consumer of kb — MedVault, the identity app — and its access token.
+
+    Apps never hold storage credentials; they hold one of these. Only a hash of
+    the token is stored, and the short prefix lets a presented token be found
+    without scanning every row.
+    """
+
+    __tablename__ = "apps"
+
+    app_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    token_prefix: Mapped[str] = mapped_column(String(16), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
+
+    grants: Mapped[list[AppGrant]] = relationship(
+        back_populates="app", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class AppGrant(Base):
+    """One subtree of one source that an app may read. Nothing else is visible."""
+
+    __tablename__ = "app_grants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    app_id: Mapped[str] = mapped_column(ForeignKey("apps.app_id"), index=True)
+    source_id: Mapped[str] = mapped_column(String(64))
+    path_prefix: Mapped[str] = mapped_column(Text, default="/")
+
+    app: Mapped[App] = relationship(back_populates="grants")
+
+    __table_args__ = (UniqueConstraint("app_id", "source_id", "path_prefix", name="uq_app_grant"),)
+
+
+class Profile(Base):
+    """An app's extraction profile: what to pull out of which files.
+
+    The definition (schema, prompt, model, inputs) is versioned by hash in
+    `ProfileVersion`. Scope is deliberately *not* part of it: moving a folder
+    in or out of scope must never make existing results stale.
+    """
+
+    __tablename__ = "profiles"
+
+    profile_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    app_id: Mapped[str] = mapped_column(ForeignKey("apps.app_id"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    scope: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    current_version_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+    __table_args__ = (UniqueConstraint("app_id", "name", name="uq_profile_app_name"),)
+
+
+class ProfileVersion(Base):
+    __tablename__ = "profile_versions"
+
+    version_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.profile_id"), index=True)
+    definition_hash: Mapped[str] = mapped_column(String(64))
+    definition: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+    __table_args__ = (
+        UniqueConstraint("profile_id", "definition_hash", name="uq_profile_version_hash"),
+    )
+
+
+class ExtractionRun(Base):
+    """One AI extraction of one content under one profile version.
+
+    Keyed on content, not document: every document with these bytes shares the
+    run, which is the whole cost saving. One row per (version, content); a
+    retry after failure reuses the row and bumps `attempt`.
+    """
+
+    __tablename__ = "extraction_runs"
+
+    run_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.profile_id"), index=True)
+    profile_version_id: Mapped[str] = mapped_column(ForeignKey("profile_versions.version_id"))
+    content_hash: Mapped[str] = mapped_column(String(128), index=True)
+    document_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    version_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    provider: Mapped[str] = mapped_column(String(32))
+    model_requested: Mapped[str | None] = mapped_column(String(128), default=None)
+    model_used: Mapped[str | None] = mapped_column(String(128), default=None)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, default=None)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, default=None)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    output: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    trigger: Mapped[str] = mapped_column(String(16), default="new_file")
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
+
+    __table_args__ = (
+        UniqueConstraint("profile_version_id", "content_hash", name="uq_run_version_content"),
+    )
+
+
+class ResultNotice(Base):
+    """That a document's app has been told about a run (result.ready/failed).
+
+    Lets kb announce a cache hit — a new document whose bytes were already
+    extracted — exactly once, and announce a retry's outcome again.
+    """
+
+    __tablename__ = "result_notices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(String(36), index=True)
+    run_id: Mapped[str] = mapped_column(String(36))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "run_id", "attempt", name="uq_notice"),
+    )
+
+
+class BackfillRequest(Base):
+    """An app asking for stale or failed documents to be re-run."""
+
+    __tablename__ = "backfill_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.profile_id"), index=True)
+    path_prefix: Mapped[str | None] = mapped_column(Text, default=None)
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)

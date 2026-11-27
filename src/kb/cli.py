@@ -210,6 +210,55 @@ def cmd_show(args) -> int:
 
 
 
+def cmd_app_add(args) -> int:
+    from kb import access
+
+    try:
+        grants = [access.Grant.parse(g) for g in args.grant]
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    _, sf = create_database(args.db)
+    with sf() as s:
+        try:
+            app, token = access.issue(s, args.name, grants)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        s.commit()
+        print(f"app {app.name} can read:")
+        for g in sorted(app.grants, key=lambda g: (g.source_id, g.path_prefix)):
+            print(f"  {g.source_id}:{g.path_prefix}")
+    print("\ntoken — shown once, kb keeps only a hash:\n")
+    print(f"  {token}\n")
+    return 0
+
+
+def cmd_app_list(args) -> int:
+    from kb import access
+
+    _, sf = create_database(args.db)
+    with sf() as s:
+        apps = access.list_apps(s)
+        if not apps:
+            print("no apps. Add one: kb app add NAME --grant SOURCE:/path")
+        for app in apps:
+            state = "revoked" if app.revoked_at else "active"
+            grants = ", ".join(f"{g.source_id}:{g.path_prefix}" for g in app.grants)
+            print(f"{app.name:24} {state:8} kbapp_{app.token_prefix}_…  {grants}")
+    return 0
+
+
+def cmd_app_revoke(args) -> int:
+    from kb import access
+
+    _, sf = create_database(args.db)
+    with sf() as s:
+        if not access.revoke(s, args.name):
+            raise SystemExit(f"no active app named {args.name!r}")
+        s.commit()
+    print(f"revoked {args.name}; its token no longer works")
+    return 0
+
+
 def cmd_serve(args) -> int:
     """Run the inspector: the API, plus the built UI if there is one."""
     try:
@@ -223,15 +272,7 @@ def cmd_serve(args) -> int:
 
     _, sf = create_database(args.db)
     token = os.environ.get("KB_API_TOKEN") or None
-    if token is None and args.host not in ("127.0.0.1", "localhost"):
-        # The inspector serves summaries and extracted text of the whole
-        # corpus. Unauthenticated on a routable interface, it is an
-        # exfiltration endpoint, so refuse rather than warn.
-        print(
-            f"refusing to bind {args.host} without KB_API_TOKEN set.\n"
-            "The inspector exposes document summaries and extracted text.",
-            file=sys.stderr,
-        )
+    if _refuse_open_bind(args.host):
         return 2
     if token is None:
         print("no KB_API_TOKEN set — serving unauthenticated on localhost only")
@@ -304,6 +345,23 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def _refuse_open_bind(host: str) -> bool:
+    """True (after saying why) when binding `host` would serve without a token.
+
+    The inspector serves summaries and extracted text of the whole corpus.
+    Unauthenticated on a routable interface it is an exfiltration endpoint, so
+    refuse rather than warn.
+    """
+    if os.environ.get("KB_API_TOKEN") or host in ("127.0.0.1", "localhost"):
+        return False
+    print(
+        f"refusing to bind {host} without KB_API_TOKEN set.\n"
+        "The inspector exposes document summaries and extracted text.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def cmd_up(args) -> int:
     """Run the whole system in one container: surfaces + workers + scheduler."""
     try:
@@ -311,6 +369,8 @@ def cmd_up(args) -> int:
     except ModuleNotFoundError:
         print('kb up needs the api extra: pip install -e ".[api]"', file=sys.stderr)
         return 1
+    if _refuse_open_bind(args.host):
+        return 2
     from kb import supervisor
     from kb.jobs import ensure_schema
 
@@ -385,6 +445,22 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=lambda a: (
         [print(f"{k:14} {v}") for k, v in connectors.SCHEMA[a.kind].items()], 0
     )[1])
+
+    apps = sub.add_parser("app", help="apps that read from kb, and their tokens").add_subparsers(
+        dest="app_cmd", required=True
+    )
+    p = apps.add_parser("add", help="create an app token scoped to source paths")
+    p.add_argument("name")
+    p.add_argument(
+        "--grant", action="append", required=True, metavar="SOURCE:/path",
+        help="a subtree the app may read; repeat for more",
+    )
+    p.set_defaults(fn=cmd_app_add)
+    p = apps.add_parser("list", help="show apps and their grants")
+    p.set_defaults(fn=cmd_app_list)
+    p = apps.add_parser("revoke", help="invalidate an app's token")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_app_revoke)
 
     p = sub.add_parser("scan", help="run one sync pass against a configured source")
     p.add_argument("source_id")

@@ -144,16 +144,26 @@ def test_history_has_no_write_path(client):
         assert status in (404, 405), f"{method.upper()} {path} should not exist, got {status}"
 
 
-def test_the_only_writable_thing_is_source_configuration(client):
-    """State the write surface explicitly, so widening it is a deliberate act."""
+def test_the_only_writable_things_are_configuration(client):
+    """State the write surface explicitly, so widening it is a deliberate act.
+
+    Two kinds of configuration are writable: an operator's sources, and an
+    app's own extraction profiles (and its request to re-run them). Nothing
+    that records a fact about the corpus is.
+
+    Read from the OpenAPI spec, not `app.routes`: FastAPI wraps included
+    routers, so walking routes silently misses everything under /v1.
+    """
     routes = {
-        (method, route.path)
-        for route in client.app.routes
-        for method in getattr(route, "methods", set())
-        if method in {"POST", "PATCH", "PUT", "DELETE"}
+        (method.upper(), path)
+        for path, ops in client.app.openapi()["paths"].items()
+        for method in ops
+        if method.upper() in {"POST", "PATCH", "PUT", "DELETE"}
     }
-    unexpected = {(m, p) for m, p in routes if not p.startswith("/api/sources")}
-    assert not unexpected, f"new write endpoints outside source config: {unexpected}"
+    profile_writes = {("PUT", "/v1/profiles/{name}"), ("POST", "/v1/profiles/{name}/backfill")}
+    unexpected = {(m, p) for m, p in routes if not p.startswith("/api/sources")} - profile_writes
+    assert not unexpected, f"new write endpoints outside configuration: {unexpected}"
+    assert profile_writes <= routes, "the profile routes moved; update this test"
 
 
 # -- credential module in isolation ------------------------------------------

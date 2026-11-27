@@ -7,10 +7,10 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from kb.registry.models import Base
+from kb.registry.models import Base, UTCDateTime
 
 
 def _uuid() -> str:
@@ -40,7 +40,7 @@ class Job(Base):
     priority: Mapped[int] = mapped_column(Integer, default=0)
     """Higher runs first. A user-triggered scan can jump the periodic ones."""
 
-    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    run_after: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now, index=True)
     """Not eligible to be claimed until this time. Drives both scheduling and
     retry backoff."""
 
@@ -53,9 +53,9 @@ class Job(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, default=5)
 
     claimed_by: Mapped[str | None] = mapped_column(String(64), default=None)
-    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
     last_error: Mapped[str | None] = mapped_column(Text, default=None)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)

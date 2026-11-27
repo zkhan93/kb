@@ -29,6 +29,13 @@ ALLOWED: dict[str, set[str]] = {
     # NOT importable from connectors — a connector receives a resolved value or
     # a store handed to it, and never goes looking for secrets itself.
     "secrets": set(),
+    # App tokens and grants: who may read what. Policy over the registry's
+    # apps table; knows nothing of connectors or HTTP, so the CLI can issue
+    # tokens without the web stack.
+    "access": {"registry"},
+    # AI extraction for app profiles. Reads registry, honours access scopes;
+    # never reaches storage — the job handler supplies the bytes.
+    "extraction": {"events", "registry", "access"},
     # Layer 1. Knows the outside world and the vocabulary — nothing else.
     # Critically: no knowledge of the registry, so a new provider stays cheap.
     # Connectors resolve their own credential references at point of use —
@@ -45,7 +52,7 @@ ALLOWED: dict[str, set[str]] = {
     # The background queue. Depends on the registry (its table) and, in its
     # handlers, on the orchestrator and connector factory — it drives the core,
     # it is not part of it.
-    "jobs": {"events", "registry", "sync", "connectors", "processing"},
+    "jobs": {"events", "registry", "sync", "connectors", "processing", "secrets", "extraction"},
     # The process launcher for `kb up`. It shells out to entrypoints; it
     # imports no platform code, so it depends on nothing.
     "supervisor": set(),
@@ -54,11 +61,11 @@ ALLOWED: dict[str, set[str]] = {
     "sync": {"events", "registry", "identity", "processing", "connectors.base"},
     # Surfaces. Drive the orchestrator; never reach past it into identity.
     "api": {"events", "env", "registry", "sync", "processing", "retrieval", "credentials",
-            "secrets", "connectors.factory"},
+            "secrets", "connectors.factory", "access", "extraction"},
     "mcp": {"events", "env", "registry", "sync", "processing", "retrieval", "credentials",
-            "secrets", "connectors.factory"},
+            "secrets", "connectors.factory", "access", "extraction"},
     "cli": {"events", "env", "registry", "sync", "processing", "retrieval", "connectors",
-            "api", "credentials", "secrets", "jobs", "supervisor"},
+            "api", "credentials", "secrets", "jobs", "supervisor", "access"},
 }
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "kb"

@@ -27,28 +27,19 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-#: Where to stop walking up. Beyond a project root we would be picking up a
-#: stranger's file — loading `~/.env` because someone ran `kb` from their home
-#: directory is a genuinely bad surprise.
-ROOT_MARKERS = ("pyproject.toml", ".git")
-
-MAX_DEPTH = 12
-
-
 def find(start: str | os.PathLike[str] | None = None) -> Path | None:
-    """The nearest `.env`, searching upward but never past a project root."""
+    """The `.env` to load: `KB_ENV_FILE` if set, else `./.env`. No searching.
+
+    kb holds storage credentials, so it reads exactly one file it was pointed
+    at. It used to walk up parent directories to a project root; run from a
+    folder inside another project, that loaded the other project's secrets
+    into kb's process.
+    """
     if override := os.environ.get("KB_ENV_FILE"):
         path = Path(override).expanduser()
         return path if path.is_file() else None
-
-    here = Path(start) if start else Path.cwd()
-    for directory in [here, *here.parents][:MAX_DEPTH]:
-        candidate = directory / ".env"
-        if candidate.is_file():
-            return candidate
-        if any((directory / marker).exists() for marker in ROOT_MARKERS):
-            break
-    return None
+    candidate = (Path(start) if start else Path.cwd()) / ".env"
+    return candidate if candidate.is_file() else None
 
 
 def parse(text: str) -> tuple[dict[str, str], list[int]]:
