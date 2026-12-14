@@ -11,6 +11,23 @@
 
   let { doc }: { doc: DocumentDetail } = $props();
 
+  /** Pages of extracted text. Older artifacts may only carry `text`. */
+  function pagesOf(data: Record<string, unknown>): string[] {
+    if (Array.isArray(data.pages)) return data.pages.map((p) => String(p ?? ''));
+    return typeof data.text === 'string' && data.text ? [data.text] : [];
+  }
+
+  /** Display only: docling marks where a picture was with an HTML comment. */
+  function readable(text: string): string {
+    return text.replace(/<!--\s*image\s*-->/g, '[image]').replace(/\n{3,}/g, '\n\n');
+  }
+
+  function methodLabel(method: unknown): string {
+    if (method === 'docling') return 'read by docling';
+    if (method === 'decode') return 'plain text, read directly';
+    return 'plain text';
+  }
+
   // Older APIs did not send `current`; treat a missing flag as current.
   const current = $derived(doc.artifacts.filter((a) => a.current !== false));
   const superseded = $derived(doc.artifacts.filter((a) => a.current === false));
@@ -97,13 +114,55 @@
 </div>
 
 {#snippet artifact(a: Detail['artifacts'][number])}
+  {@const data = (a.data ?? {}) as Record<string, unknown>}
   <div class="art">
     <div class="art-top">
       <span class="art-name">{a.artifact_type}</span>
       <span class="art-proc">{a.processor}@{a.processor_version}</span>
       <span class="art-proc">keyed on {a.content_hash.slice(0, 12)}</span>
     </div>
-    <pre>{JSON.stringify(a.data, null, 2)}</pre>
+
+    {#if a.artifact_type === 'extracted_text'}
+      {@const pages = pagesOf(data)}
+      <div class="art-facts">
+        {#if data.supported === false}
+          <span class="bad">No text: {String(data.reason ?? 'this format is not read')}</span>
+        {:else}
+          <span>{methodLabel(data.method)}</span>
+          <span>{pages.length} {pages.length === 1 ? 'page' : 'pages'}</span>
+          <span>{Number(data.chars ?? 0).toLocaleString()} characters</span>
+          {#if data.status === 'partial_success'}<span class="warn">partly converted</span>{/if}
+        {/if}
+      </div>
+      {#each pages as text, i (i)}
+        <details class="page" open={i === 0}>
+          <summary>Page {i + 1}{pages.length > 1 ? ` of ${pages.length}` : ''}</summary>
+          {#if text.trim()}
+            <div class="page-text">{readable(text)}</div>
+          {:else}
+            <div class="proc-req">No text on this page.</div>
+          {/if}
+        </details>
+      {/each}
+    {:else}
+      <dl class="art-fields">
+        {#each Object.entries(data) as [key, value] (key)}
+          <dt>{key.replace(/_/g, ' ')}</dt>
+          {#if typeof value === 'string'}
+            <dd class="page-text">{value || '—'}</dd>
+          {:else if typeof value === 'number' || typeof value === 'boolean' || value === null}
+            <dd>{value === null ? '—' : String(value)}</dd>
+          {:else}
+            <dd><pre>{JSON.stringify(value, null, 2)}</pre></dd>
+          {/if}
+        {/each}
+      </dl>
+    {/if}
+
+    <details class="raw">
+      <summary>Raw data</summary>
+      <pre>{JSON.stringify(a.data, null, 2)}</pre>
+    </details>
   </div>
 {/snippet}
 
