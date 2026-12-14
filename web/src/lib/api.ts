@@ -104,6 +104,10 @@ export type DocumentDetail = {
     modified_at: string | null;
   }[];
   artifacts: {
+    /** Unique per artifact. Processor + type is not: a summary exists per extractor used. */
+    id: string;
+    /** Made by the processors as configured now. The rest are kept from earlier settings. */
+    current?: boolean;
     artifact_type: string;
     processor: string;
     processor_version: string;

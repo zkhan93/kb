@@ -5,10 +5,15 @@
    * view — the id at the top never changes while everything below it churns.
    */
   import type { DocumentDetail } from '../lib/api';
+  type Detail = DocumentDetail;
   import { ago, bytes, stamp } from '../lib/format';
   import { costOf, labelOf } from '../lib/cost';
 
   let { doc }: { doc: DocumentDetail } = $props();
+
+  // Older APIs did not send `current`; treat a missing flag as current.
+  const current = $derived(doc.artifacts.filter((a) => a.current !== false));
+  const superseded = $derived(doc.artifacts.filter((a) => a.current === false));
 
   function why(detail: Record<string, unknown> | null): string | null {
     if (!detail) return null;
@@ -91,21 +96,39 @@
   </table>
 </div>
 
+{#snippet artifact(a: Detail['artifacts'][number])}
+  <div class="art">
+    <div class="art-top">
+      <span class="art-name">{a.artifact_type}</span>
+      <span class="art-proc">{a.processor}@{a.processor_version}</span>
+      <span class="art-proc">keyed on {a.content_hash.slice(0, 12)}</span>
+    </div>
+    <pre>{JSON.stringify(a.data, null, 2)}</pre>
+  </div>
+{/snippet}
+
 <div class="sect">
-  <div class="sect-h">Derived intelligence ({doc.artifacts.length})</div>
+  <div class="sect-h">Derived intelligence ({current.length})</div>
   {#if !doc.artifacts.length}
     <div class="proc-req">Nothing derived yet.</div>
+  {:else if !current.length}
+    <div class="proc-req">Nothing derived with the current settings yet. The next scan fills it in.</div>
   {/if}
   <!-- Reached through the content hash, not the document: identical bytes in
-       two sources share one artifact. -->
-  {#each doc.artifacts as a (a.processor + a.artifact_type + a.content_hash)}
-    <div class="art">
-      <div class="art-top">
-        <span class="art-name">{a.artifact_type}</span>
-        <span class="art-proc">{a.processor}@{a.processor_version}</span>
-        <span class="art-proc">keyed on {a.content_hash.slice(0, 12)}</span>
+       two sources share one artifact. Keyed by the artifact's own id: several
+       can share a processor and type (one summary per extractor ever used). -->
+  {#each current as a (a.id)}{@render artifact(a)}{/each}
+
+  {#if superseded.length}
+    <details class="superseded">
+      <summary>
+        {superseded.length} earlier {superseded.length === 1 ? 'result' : 'results'}, kept from
+        before a settings change
+      </summary>
+      <div class="proc-req">
+        Not used now. Kept so that switching back costs nothing; nothing kb derives is deleted.
       </div>
-      <pre>{JSON.stringify(a.data, null, 2)}</pre>
-    </div>
-  {/each}
+      {#each superseded as a (a.id)}{@render artifact(a)}{/each}
+    </details>
+  {/if}
 </div>

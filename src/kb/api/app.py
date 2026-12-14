@@ -536,6 +536,7 @@ def create_app(
                 raise HTTPException(404, f"no document matching {document_id!r}")
 
             r = Registry(s)
+            current = set(ProcessingService(r).expected())
             return {
                 "document_id": doc.document_id,
                 "source_id": doc.source_id,
@@ -569,19 +570,30 @@ def create_app(
                     }
                     for v in r.versions(doc.document_id)
                 ],
-                "artifacts": [
-                    {
-                        "artifact_type": a.artifact_type,
-                        "processor": a.processor,
-                        "processor_version": a.processor_version,
-                        "config_hash": a.config_hash,
-                        "content_hash": a.content_hash,
-                        "status": a.status,
-                        "data": a.data,
-                        "created_at": _iso(a.created_at),
-                    }
-                    for a in r.artifacts_for_document(doc)
-                ],
+                # Every artifact this content has ever had, the current ones
+                # first. Several can share a processor and type: a summary per
+                # text extractor that has been used, a docling text per set of
+                # options. Only the ones matching the processors as configured
+                # now are `current`; the rest are kept, never deleted, and
+                # reused if the configuration switches back.
+                "artifacts": sorted(
+                    (
+                        {
+                            "id": a.id,
+                            "artifact_type": a.artifact_type,
+                            "processor": a.processor,
+                            "processor_version": a.processor_version,
+                            "config_hash": a.config_hash,
+                            "content_hash": a.content_hash,
+                            "status": a.status,
+                            "current": (a.processor, a.processor_version, a.config_hash) in current,
+                            "data": a.data,
+                            "created_at": _iso(a.created_at),
+                        }
+                        for a in r.artifacts_for_document(doc)
+                    ),
+                    key=lambda a: (not a["current"], a["artifact_type"], a["created_at"] or ""),
+                ),
                 "events": [
                     {
                         "event_type": e.event_type,

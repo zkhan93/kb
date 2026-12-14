@@ -25,7 +25,7 @@
       </div>
       <div class="proc-req">
         {#if !p.registered}
-          not registered — artifacts remain from a previous build
+          replaced — results kept from before a settings change, reused if you switch back
         {:else if p.requires.length}
           needs {p.requires.join(', ')}
         {:else}

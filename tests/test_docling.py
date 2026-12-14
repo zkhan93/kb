@@ -332,3 +332,23 @@ def test_api_check_explains_localhost_inside_a_container(api, env):
 def test_saving_records_the_servers_version_when_it_answers(api):
     saved = api.put("/api/settings/extraction/docling", json={"enabled": True, "url": URL}).json()
     assert saved["docling"]["server_version"] == "2.72.0"
+
+
+def test_document_detail_marks_which_results_are_current(env, api):
+    """After switching extractor, a document carries results from both. The
+    detail must say which are current, and give each a unique id: the UI keyed
+    them by processor + type, which collided and blanked the whole drawer."""
+    env.svc.sync(env.connector, "local")            # local decoder
+    env.configure({**enabled(), "server_version": "2.72.0"})
+    env.svc.sync(env.connector, "local")            # now docling
+
+    doc = next(d for d in api.get("/api/documents").json()["documents"] if d["path"] == "/lease.pdf")
+    arts = api.get(f"/api/documents/{doc['document_id']}").json()["artifacts"]
+
+    assert len({a["id"] for a in arts}) == len(arts), "every artifact has its own id"
+    current = {(a["processor"], a["artifact_type"]) for a in arts if a["current"]}
+    old = {(a["processor"], a["artifact_type"]) for a in arts if not a["current"]}
+    assert current == {("docling", "extracted_text"), ("summary", "summary")}
+    assert ("extract_text", "extracted_text") in old and ("summary", "summary") in old
+    assert [a["current"] for a in arts] == sorted((a["current"] for a in arts), reverse=True), \
+        "current results come first"
