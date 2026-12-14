@@ -22,6 +22,17 @@
     return text.replace(/<!--\s*image\s*-->/g, '[image]').replace(/\n{3,}/g, '\n\n');
   }
 
+  /** How page text is shown: rendered markdown, or exactly what was extracted. */
+  let textView = $state<'preview' | 'text'>('preview');
+
+  // The markdown renderer is loaded on first use rather than with the page: it
+  // is most of the bundle, and only this drawer needs it. Until it arrives the
+  // page shows as text.
+  let renderMarkdown = $state<((text: string) => string) | null>(null);
+  $effect(() => {
+    import('../lib/markdown').then((m) => (renderMarkdown = m.renderMarkdown));
+  });
+
   function methodLabel(method: unknown): string {
     if (method === 'docling') return 'read by docling';
     if (method === 'decode') return 'plain text, read directly';
@@ -132,12 +143,22 @@
           <span>{pages.length} {pages.length === 1 ? 'page' : 'pages'}</span>
           <span>{Number(data.chars ?? 0).toLocaleString()} characters</span>
           {#if data.status === 'partial_success'}<span class="warn">partly converted</span>{/if}
+          <span class="view-switch" role="group" aria-label="Show page text as">
+            <button class:on={textView === 'preview'} aria-pressed={textView === 'preview'}
+              onclick={() => (textView = 'preview')}>Preview</button>
+            <button class:on={textView === 'text'} aria-pressed={textView === 'text'}
+              onclick={() => (textView = 'text')}>Text</button>
+          </span>
         {/if}
       </div>
       {#each pages as text, i (i)}
         <details class="page" open={i === 0}>
           <summary>Page {i + 1}{pages.length > 1 ? ` of ${pages.length}` : ''}</summary>
-          {#if text.trim()}
+          {#if text.trim() && textView === 'preview' && renderMarkdown}
+            <!-- Safe to insert: renderMarkdown escapes all raw HTML and refuses
+                 script and data links (see lib/markdown.ts). -->
+            <div class="page-md">{@html renderMarkdown(text)}</div>
+          {:else if text.trim()}
             <div class="page-text">{readable(text)}</div>
           {:else}
             <div class="proc-req">No text on this page.</div>
