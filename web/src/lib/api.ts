@@ -151,7 +151,38 @@ export type SyncReport = {
   hashes_reused: number;
   backfilled: number;
   resumed: boolean;
+  processing_failed?: Record<string, string>;
   processed: Record<string, { computed: string[]; reused: string[] }>;
+};
+
+export type DoclingOptions = {
+  do_ocr: boolean;
+  force_ocr: boolean;
+  ocr_engine: string;
+  table_mode: string;
+  pdf_backend: string;
+};
+
+export type DoclingSettings = {
+  enabled: boolean;
+  url: string;
+  timeout_seconds: number;
+  options: DoclingOptions;
+  server_version: string | null;
+};
+
+export type ExtractionSettings = {
+  docling: DoclingSettings;
+  /** Which extractor runs right now: docling-serve, or the local text decoder. */
+  active: 'docling' | 'decode';
+  choices: { table_mode: string[]; ocr_engine: string[] };
+};
+
+export type DoclingCheck = {
+  ok: boolean;
+  url: string;
+  message: string;
+  docling_version?: string;
 };
 
 /**
@@ -244,4 +275,11 @@ export const api = {
       `/sources/${encodeURIComponent(id)}${purge ? '?purge=true' : ''}`,
     ),
   sync: (id: string) => request<SyncReport>('POST', `/sources/${encodeURIComponent(id)}/sync`),
+
+  // -- operator settings: configuration kept in kb, edited here -------------
+  extractionSettings: () => request<ExtractionSettings>('GET', '/settings/extraction'),
+  saveDocling: (body: Partial<DoclingSettings>) =>
+    request<ExtractionSettings>('PUT', '/settings/extraction/docling', body),
+  checkDocling: (url?: string) =>
+    request<DoclingCheck>('POST', '/settings/extraction/docling/check', url ? { url } : {}),
 };

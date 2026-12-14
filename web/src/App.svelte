@@ -7,6 +7,7 @@
   import StatStrip from './components/StatStrip.svelte';
   import SourceCard from './components/SourceCard.svelte';
   import SourceForm from './components/SourceForm.svelte';
+  import ExtractionSettings from './components/ExtractionSettings.svelte';
   import ProcessorGrid from './components/ProcessorGrid.svelte';
   import DocumentTable from './components/DocumentTable.svelte';
   import DocumentDetail from './components/DocumentDetail.svelte';
@@ -30,6 +31,7 @@
 
   let kinds = $state<Kind[] | null>(null);
   let configuring = $state(false);
+  let settingsOpen = $state(false);
   let editing = $state<Source | null>(null);
 
   async function loadDocs() {
@@ -122,7 +124,7 @@
     refresh();
   });
 
-  const scrimOpen = $derived(!!selected || configuring);
+  const scrimOpen = $derived(!!selected || configuring || settingsOpen);
   const titleParts = $derived(splitPath(detail?.path));
 </script>
 
@@ -131,6 +133,7 @@
     if (e.key === 'Escape') {
       closeDoc();
       closeConfig();
+      settingsOpen = false;
     }
   }}
 />
@@ -142,6 +145,7 @@
     <div class="masthead-actions">
       <button onclick={toggleTheme} title="Switch between light and dark">Theme</button>
       <button onclick={() => openConfig(null)}>Add source</button>
+      <button onclick={() => (settingsOpen = true)}>Settings</button>
       <button onclick={refresh}>Refresh</button>
     </div>
   </div>
@@ -241,6 +245,7 @@
   onclick={() => {
     closeDoc();
     closeConfig();
+    settingsOpen = false;
   }}
 ></div>
 
@@ -264,6 +269,18 @@
         await refresh();
       }}
     />
+  {/if}
+</Drawer>
+
+<Drawer
+  open={settingsOpen}
+  label="Settings"
+  title="Text extraction"
+  subtitle="Kept in kb and edited here — not in environment variables."
+  onclose={() => (settingsOpen = false)}
+>
+  {#if settingsOpen}
+    <ExtractionSettings onsaved={refresh} />
   {/if}
 </Drawer>
 

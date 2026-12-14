@@ -42,6 +42,10 @@ class ProcessingContext:
     mime_type: str | None
     load_content: ContentLoader
     upstream: dict[str, dict[str, Any]] = field(default_factory=dict)
+    filename: str | None = None
+    """The name the content was found under, for format detection. Office files
+    are all ZIP inside; only the extension says which. Not part of any cache
+    key: the same bytes under another name are the same format."""
     """Outputs of already-completed processors, keyed by artifact_type."""
 
 
@@ -79,7 +83,15 @@ class ExtractTextProcessor:
             # Real extraction (Docling, Tika, OCR) replaces this branch.
             text = ""
             decoded = False
-        return {"text": text, "chars": len(text), "decoded": decoded}
+        return {
+            "extractor": "decode",
+            "supported": decoded,
+            "text": text,
+            "pages": [text] if decoded else [],
+            "page_count": 1 if decoded else 0,
+            "chars": len(text),
+            "decoded": decoded,
+        }
 
 
 class SummaryProcessor:
@@ -112,10 +124,7 @@ class ProcessingResult:
 class ProcessingService:
     def __init__(self, registry: Registry, processors: list[Processor] | None = None) -> None:
         self.r = registry
-        self.processors = processors if processors is not None else [
-            ExtractTextProcessor(),
-            SummaryProcessor(),
-        ]
+        self.processors = processors if processors is not None else configured_processors(registry)
 
     def _ordered(self) -> list[Processor]:
         """Topological sort by declared artifact dependencies."""
@@ -135,21 +144,55 @@ class ProcessingService:
                 remaining.remove(p)
         return ordered
 
+    def cache_keys(self) -> dict[str, tuple[str, str]]:
+        """Each processor's (version, config hash), with upstream folded in.
+
+        A processor's output depends on its inputs, so its cache key must name
+        them: which processor produced each artifact it consumes, at which
+        version, under which config. Without that, swapping the text extractor
+        would keep serving a summary computed from the old extractor's text —
+        the cache key would match while the input had changed underneath it.
+
+        Leaf processors keep exactly config_hash(config), so adding this
+        changed no existing extraction key.
+        """
+        keys: dict[str, tuple[str, str]] = {}
+        producer: dict[str, str] = {}  # artifact_type -> identity of what made it
+        for proc in self._ordered():
+            if proc.requires:
+                upstream = {t: producer.get(t, "?") for t in proc.requires}
+                ch = config_hash({"config": proc.config or {}, "upstream": upstream})
+            else:
+                ch = config_hash(proc.config)
+            keys[proc.name] = (proc.version, ch)
+            producer.setdefault(proc.artifact_type, f"{proc.name}@{proc.version}#{ch}")
+        return keys
+
+    def expected(self) -> list[tuple[str, str, str]]:
+        """(processor, version, config hash) every content should have."""
+        return [(name, v, ch) for name, (v, ch) in self.cache_keys().items()]
+
     def process(
-        self, content_hash: str, load_content: ContentLoader, mime_type: str | None = None
+        self,
+        content_hash: str,
+        load_content: ContentLoader,
+        mime_type: str | None = None,
+        filename: str | None = None,
     ) -> ProcessingResult:
         """Run the DAG for one content object, reusing whatever is cached."""
         result = ProcessingResult()
         ctx = ProcessingContext(
-            content_hash=content_hash, mime_type=mime_type, load_content=load_content
+            content_hash=content_hash, mime_type=mime_type, load_content=load_content,
+            filename=filename,
         )
+        keys = self.cache_keys()
 
         for proc in self._ordered():
             if not set(proc.requires) <= set(ctx.upstream):
                 result.skipped.append(proc.name)
                 continue
 
-            ch = config_hash(proc.config)
+            ch = keys[proc.name][1]
             cached = self.r.get_artifact(content_hash, proc.name, proc.version, ch)
             if cached is not None:
                 ctx.upstream[proc.artifact_type] = cached.data
@@ -169,3 +212,21 @@ class ProcessingService:
             result.computed.append(proc.name)
 
         return result
+
+
+def configured_processors(registry: Registry) -> list[Processor]:
+    """The processors this installation runs, from kb's own settings.
+
+    Text extraction is docling-serve when an operator has enabled it, else the
+    local decoder (plain text only). Both produce `extracted_text`, so the rest
+    of the pipeline does not care which ran — only the cache keys differ, and
+    that difference is what re-extracts everything when the choice changes.
+    """
+    from kb.processing.docling import SETTING_KEY, DoclingProcessor
+
+    settings = registry.get_setting(SETTING_KEY) or {}
+    if settings.get("enabled") and settings.get("url"):
+        extractor: Processor = DoclingProcessor(settings)
+    else:
+        extractor = ExtractTextProcessor()
+    return [extractor, SummaryProcessor()]

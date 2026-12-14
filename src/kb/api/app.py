@@ -5,6 +5,9 @@ earlier revision had none at all:
 
   * Writable: source configuration. Create, edit, delete a source; store its
     credential; probe it; trigger a scan.
+  * Writable: operator settings (`/api/settings/...`) — which extraction
+    server to use and how. Configuration lives here, edited from the UI, not in
+    the environment.
   * Not writable, by construction: documents, locations, versions, content
     objects, derived artifacts, and the event log. Nothing here can edit,
     delete, or fabricate a fact about the corpus. The registry is written only
@@ -419,6 +422,9 @@ def create_app(
             "hashes_reused": report.hashes_reused,
             "backfilled": report.backfilled,
             "resumed": report.resumed,
+            # Documents a processor could not handle this pass (e.g. the
+            # extraction server was down). Not cached; the next pass retries.
+            "processing_failed": report.processing_failed,
             "processed": {
                 doc: {"computed": r.computed, "reused": r.reused}
                 for doc, r in report.processed.items()
@@ -661,6 +667,90 @@ def create_app(
                     }
                 )
             return {"processors": registered, "content_objects": total_content}
+
+    # -- settings ---------------------------------------------------------
+
+    @app.get("/api/settings/extraction", dependencies=api)
+    def get_extraction_settings() -> dict[str, Any]:
+        """Text-extraction settings, with defaults filled and the active choice."""
+        from kb.processing import docling
+
+        with session_factory() as s:
+            stored = Registry(s).get_setting(docling.SETTING_KEY)
+        current = docling.normalise({}, previous=stored)
+        active = "docling" if current["enabled"] and current["url"] else "decode"
+        return {
+            "docling": current,
+            "active": active,
+            "choices": {
+                "table_mode": list(docling.TABLE_MODES),
+                "ocr_engine": list(docling.OCR_ENGINES),
+            },
+        }
+
+    @app.put("/api/settings/extraction/docling", dependencies=api)
+    def put_docling_settings(body: dict[str, Any]) -> dict[str, Any]:
+        """Save docling settings.
+
+        Saving never requires the server to be reachable — you may configure it
+        before starting it. Changing the options (or the docling version behind
+        the URL) re-extracts every document on the next pass; changing only the
+        URL does not.
+        """
+        from kb.processing import docling
+
+        with session_factory() as s:
+            reg = Registry(s)
+            previous = reg.get_setting(docling.SETTING_KEY)
+            try:
+                value = docling.normalise(body, previous=previous)
+            except docling.SettingsError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            # Record the server's docling version now if it answers, so text is
+            # never filed under "unknown" just because a scan ran during an
+            # outage. Unreachable is fine: saving does not require the server.
+            if value["url"] and not value.get("server_version"):
+                try:
+                    info = docling.DoclingClient(value["url"]).version()
+                    value["server_version"] = str(info.get("docling") or info.get("docling-serve") or "unknown")
+                except docling.DoclingError:
+                    pass
+            reg.put_setting(docling.SETTING_KEY, value)
+            s.commit()
+        return get_extraction_settings()
+
+    @app.post("/api/settings/extraction/docling/check", dependencies=api)
+    def check_docling(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Can kb reach this docling server? Probes /version, from kb's side.
+
+        Tests the URL in the body if given (so the form can test before saving),
+        else the saved one. A successful test of the saved URL records the
+        server's docling version, which keys extracted text when the server
+        cannot be asked.
+        """
+        from kb.processing import docling
+
+        with session_factory() as s:
+            reg = Registry(s)
+            saved = reg.get_setting(docling.SETTING_KEY) or {}
+            url = str((body or {}).get("url") or saved.get("url") or "").strip().rstrip("/")
+            if not url:
+                raise HTTPException(422, "no docling URL to test — enter one first")
+            try:
+                info = docling.DoclingClient(url).version()
+            except docling.DoclingError as exc:
+                hint = ""
+                if "localhost" in url or "127.0.0.1" in url:
+                    hint = (" — note kb tests from its own process: if kb runs in a container, "
+                            "localhost is that container, not your machine; try "
+                            "http://host.docker.internal:<port>")
+                return {"ok": False, "url": url, "message": str(exc) + hint}
+            version = str(info.get("docling") or info.get("docling-serve") or "unknown")
+            if saved.get("url") == url:
+                reg.put_setting(docling.SETTING_KEY, {**saved, "server_version": version})
+                s.commit()
+        return {"ok": True, "url": url, "docling_version": version, "versions": info,
+                "message": f"connected — docling {version}"}
 
     # -- the page ---------------------------------------------------------
 

@@ -1,0 +1,36 @@
+# kb alone, for testing on this machine against a real Nextcloud.
+#
+#   docker compose -f docker-compose.local.yml up -d --build
+#
+# State lives in two Docker-managed named volumes, so settings (sources,
+# encrypted credentials, tokens) and work (registry, extractions, history)
+# survive `down`, rebuilds and reboots. Only `down -v` deletes them.
+#   kb-data     /data     registry DB + extraction cache + encrypted secret store
+#   kb-secrets  /secrets  the key that decrypts the secret store (kept apart on purpose)
+
+name: kb-local
+
+services:
+  kb:
+    build: ..
+    image: kb:local
+    restart: unless-stopped
+    environment:
+      KB_API_TOKEN: ${KB_API_TOKEN:?set KB_API_TOKEN in deploy/.env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      KB_OLLAMA_URL: ${KB_OLLAMA_URL:-}
+      KB_DATABASE_URL: sqlite:////data/kb.db
+      KB_DATA_DIR: /data
+      KB_SECRET_KEY_FILE: /secrets/kb.key
+    volumes:
+      - kb-data:/data
+      - kb-secrets:/secrets
+    ports: ["${KB_PORT:-8100}:8000"]
+    # Lets kb reach services on this machine (docling-serve on :5001) as
+    # http://host.docker.internal:5001. Inside the container, localhost is kb.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  kb-data:
+  kb-secrets:

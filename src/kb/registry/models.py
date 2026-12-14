@@ -335,6 +335,26 @@ class ConnectorState(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
 
+class Setting(Base):
+    """Operator settings, edited from kb's own UI rather than the environment.
+
+    The environment holds only what must exist before the database can be
+    opened (the database URL, the secret-key file, the admin token). Everything
+    an operator tunes while kb runs — which extraction server to use, its
+    options — lives here, so changing it is a form submit, not a redeploy.
+
+    One row per settings group, keyed by a dotted name ("extraction.docling"),
+    holding a JSON object. Never a secret: credentials go to the secret store
+    and a setting refers to them by name.
+    """
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
 class App(Base):
     """A consumer of kb — MedVault, the identity app — and its access token.
 

@@ -194,6 +194,7 @@ pre{font-family:var(--mono);font-size:11px;background:var(--surface-2);border:1p
    partly because each connector shipped its own hand-written UI. */
 .cfg{display:flex;flex-direction:column;gap:14px;padding-top:16px}
 .cfg-note{font:400 12.5px/1.55 var(--sans);color:var(--mid);border-left:2px solid var(--rule);padding-left:10px}
+.cfg-note.warn{border-left-color:var(--warn);color:var(--warn)}
 .fld{display:flex;flex-direction:column;gap:5px}
 .fld label{font:600 11px/1 var(--cond);letter-spacing:.06em;text-transform:uppercase;color:var(--mid)}
 .fld input,.fld select{font:400 13px/1.4 var(--mono);color:var(--ink);background:var(--surface-2);

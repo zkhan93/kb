@@ -25,6 +25,7 @@ from kb.registry.models import (
     ConnectorState,
     HashLedger,
     DocumentVersion,
+    Setting,
     Source,
     SourceFolder,
 )
@@ -508,6 +509,21 @@ class Registry:
         for row in rows:
             self.s.delete(row)
         return len(rows)
+
+    # -- settings ---------------------------------------------------------
+
+    def get_setting(self, key: str) -> dict[str, Any] | None:
+        row = self.s.get(Setting, key)
+        return dict(row.value) if row is not None else None
+
+    def put_setting(self, key: str, value: dict[str, Any]) -> None:
+        row = self.s.get(Setting, key)
+        if row is None:
+            self.s.add(Setting(key=key, value=value))
+        else:
+            row.value = value
+            row.updated_at = _now()
+        self.s.flush()
 
     def contents_missing_artifacts(
         self, source_id: str, expected: list[tuple[str, str, str]]

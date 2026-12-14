@@ -61,6 +61,10 @@ class SyncReport:
     """Documents processed because an expected artifact was missing."""
     interrupted: bool = False
     """Set when the pass did not finish; whatever was committed still stands."""
+    processing_failed: dict[str, str] = field(default_factory=dict)
+    """document_id -> why processing failed. Nothing was cached for these, so
+    the next pass retries them — an extraction server that is down for an hour
+    delays text by an hour, it does not lose it."""
 
     @property
     def resumed(self) -> bool:
@@ -234,9 +238,7 @@ class SyncService:
         with self.session_factory() as s:
             registry = Registry(s)
             service = ProcessingService(registry)
-            expected = [
-                (p.name, p.version, config_hash(p.config)) for p in service.processors
-            ]
+            expected = service.expected()
             changed = {
                 e.document_id: e.content_hash
                 for e in report.of_type(*REPROCESSING_EVENTS)
@@ -254,12 +256,55 @@ class SyncService:
                 address = addressing_key(caps, doc.source_object_id, doc.path)
                 if address is None:
                     continue
-                result = ProcessingService(registry).process(
-                    content_hash,
-                    load_content=lambda a=address: connector.get_content(a),
-                )
+                try:
+                    result = ProcessingService(registry).process(
+                        content_hash,
+                        load_content=_once(lambda a=address: connector.get_content(a)),
+                        filename=doc.path,
+                    )
+                except _FetchFailed as exc:
+                    # The *source* failed while being read: that interrupts the
+                    # pass, exactly as before, and the next one resumes.
+                    raise exc.original from None
+                except Exception as exc:  # noqa: BLE001 — one document must not sink the pass
+                    # A *processor* failed (e.g. the extraction server is down):
+                    # nothing was cached, so the next pass retries this document.
+                    s.rollback()
+                    report.processing_failed[document_id] = str(exc) or type(exc).__name__
+                    continue
                 s.commit()
 
             report.processed[document_id] = result
             if document_id not in changed and result.computed:
                 report.backfilled += 1
+
+
+def _once(load):
+    """Fetch the bytes at most once per document, however many processors ask.
+
+    A processor that sniffs the content and then sends it to an extraction
+    server would otherwise download the file twice.
+    """
+    box: list[bytes] = []
+
+    def wrapper() -> bytes:
+        if not box:
+            try:
+                box.append(load())
+            except Exception as exc:  # noqa: BLE001 — re-raised unchanged by the caller
+                raise _FetchFailed(exc) from exc
+        return box[0]
+
+    return wrapper
+
+
+class _FetchFailed(Exception):
+    """Marks a failure to read the source, as opposed to a processor failing.
+
+    The two are handled differently: a source that cannot be read interrupts the
+    pass; a processor that fails on one document is recorded and skipped.
+    """
+
+    def __init__(self, original: BaseException) -> None:
+        super().__init__(str(original))
+        self.original = original
