@@ -15,15 +15,22 @@ import os
 import signal
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from kb.jobs.queue import JobQueue
-from kb.registry.models import Source
+from kb.registry.models import BackfillRequest, Profile, ProfileVersion, Source
 
 DEFAULT_REFRESH_SECONDS = 300
+
+#: With profiles registered, an extraction pass runs at least this often even
+#: when nothing visibly changed — the safety net for a run whose worker died.
+EXTRACT_SAFETY_NET = timedelta(minutes=10)
+
+#: Finished jobs are deleted at most this often; see JobQueue.prune.
+PRUNE_EVERY = 3600.0
 
 
 class Scheduler:
@@ -39,6 +46,7 @@ class Scheduler:
         self.tick_seconds = tick_seconds
         self.default_refresh = default_refresh
         self._stop = False
+        self._last_prune: float | None = None
 
     def stop(self, *_a) -> None:
         self._stop = True
@@ -72,11 +80,42 @@ class Scheduler:
                 )
                 if job_id is not None:
                     enqueued += 1
-        # Profiles registered or backfills requested since the last pass. A
-        # pass with nothing owed reads a few rows and calls no model. Not
-        # counted: the return value is scans enqueued.
-        self.queue.enqueue("extract", {}, dedup_key="extract")
+        # Not counted: the return value is scans enqueued.
+        if self.extraction_due(now):
+            self.queue.enqueue("extract", {}, dedup_key="extract")
+        self._maybe_prune()
         return enqueued
+
+    def extraction_due(self, now: datetime) -> bool:
+        """Whether an extraction pass could have anything to do.
+
+        It used to be queued on every tick, which with no profiles at all
+        meant 5,760 pointless jobs a day. Now it is queued only when there can
+        be work: profiles exist, and a backfill is waiting, a profile version is
+        newer than the last pass, or the safety net has elapsed. New and
+        changed files trigger a pass from the scan that found them, not here.
+        """
+        with self.session_factory() as s:
+            if not s.scalar(select(exists().where(Profile.profile_id.is_not(None)))):
+                return False
+            if s.scalar(select(exists().where(BackfillRequest.done_at.is_(None)))):
+                return True
+            newest_version = s.scalar(select(func.max(ProfileVersion.created_at)))
+        last = self.queue.last_finished("extract")
+        if last is None:
+            return True
+        if newest_version is not None and newest_version > last:
+            return True
+        return now - last >= EXTRACT_SAFETY_NET
+
+    def _maybe_prune(self) -> None:
+        clock = time.monotonic()
+        if self._last_prune is not None and clock - self._last_prune < PRUNE_EVERY:
+            return
+        self._last_prune = clock
+        removed = self.queue.prune()
+        if removed:
+            print(f"scheduler pruned {removed} finished job(s)", file=sys.stderr)
 
     def run_forever(self) -> None:
         signal.signal(signal.SIGTERM, self.stop)

@@ -242,3 +242,180 @@ def test_re_registering_with_config_updates_it(tmp_path):
         s.commit()
     with sf() as s:
         assert s.get(Source, "nc").config == {"root": "/a", "refresh_seconds": 15}
+
+
+# -- queue hygiene: extraction only when owed, finished jobs pruned ------------
+
+_TOKENS: dict[str, str] = {}
+
+
+def _register_profile(sf, name="medvault.labs", prompt="Read it."):
+    """Register (or re-register, as a new version) a profile for one app."""
+    from kb import access
+    from kb.extraction import profiles
+
+    key = str(sf.kw["bind"].url)
+    if key not in _TOKENS:
+        with sf() as s:
+            _, _TOKENS[key] = access.issue(s, "medvault", [access.Grant.parse("nc:/Medical")])
+            s.commit()
+    tok = _TOKENS[key]
+    with sf() as s:
+        who = access.authenticate(s, tok)
+        profiles.put_profile(s, who, name, {
+            "schema": {"type": "object", "properties": {"t": {"type": "string"}}},
+            "prompt": {"user": prompt},
+            "model": {"provider": "mock"},
+        })
+        s.commit()
+    return tok
+
+
+@pytest.fixture
+def hygiene(tmp_path):
+    url = f"sqlite:///{tmp_path/'kb.db'}"
+    engine, sf = create_database(url)
+    ensure_schema(engine)
+    with sf() as s:
+        Registry(s).register_source("nc", "local_folder", "nc", Capabilities(),
+                                    config={"refresh_seconds": 0})
+        s.commit()
+
+    class H:
+        pass
+
+    h = H()
+    h.url, h.sf = url, sf
+    h.queue = JobQueue(sf)
+
+    def reopen():
+        # A fresh engine, as a new process would have: values come from disk.
+        engine2, sf2 = create_database(url)
+        ensure_schema(engine2)
+        return sf2
+
+    h.reopen = reopen
+    return h
+
+
+def extract_jobs(sf):
+    with sf() as s:
+        return s.query(Job).filter(Job.kind == "extract").count()
+
+
+def test_no_profiles_means_no_extraction_jobs_at_all(hygiene):
+    """The bug: an extract job every 15 seconds with nothing to extract."""
+    sched = Scheduler(hygiene.sf)
+    for _ in range(20):
+        sched.tick()
+    assert extract_jobs(hygiene.sf) == 0
+
+
+def test_with_a_profile_extraction_runs_once_then_waits_for_a_reason(hygiene):
+    _register_profile(hygiene.sf)
+    sched = Scheduler(hygiene.reopen())
+
+    sched.tick()
+    assert extract_jobs(hygiene.sf) == 1, "never run under this profile: run now"
+    job = hygiene.queue.claim("w", kinds=["extract"])
+    hygiene.queue.ack(job.id)
+
+    for _ in range(10):
+        sched.tick()
+    assert extract_jobs(hygiene.sf) == 1, "nothing changed: no new pass"
+
+
+def test_a_backfill_request_queues_a_pass(hygiene):
+    from kb.extraction import profiles
+    from kb.registry.models import Profile
+
+    _register_profile(hygiene.sf)
+    sched = Scheduler(hygiene.sf)
+    sched.tick()
+    hygiene.queue.ack(hygiene.queue.claim("w", kinds=["extract"]).id)
+
+    with hygiene.sf() as s:
+        profiles.request_backfill(s, s.query(Profile).one(), None)
+        s.commit()
+    sched.tick()
+    assert extract_jobs(hygiene.sf) == 2
+
+
+def test_a_changed_profile_queues_a_pass(hygiene):
+    _register_profile(hygiene.sf)
+    sched = Scheduler(hygiene.sf)
+    sched.tick()
+    hygiene.queue.ack(hygiene.queue.claim("w", kinds=["extract"]).id)
+
+    _register_profile(hygiene.sf, prompt="Read it more carefully.")  # new version
+    sched.tick()
+    assert extract_jobs(hygiene.sf) == 2
+
+
+def test_the_safety_net_runs_a_pass_after_ten_quiet_minutes(hygiene):
+    from kb.jobs import scheduler as sched_mod
+
+    _register_profile(hygiene.sf)
+    sched = Scheduler(hygiene.sf)
+    sched.tick()
+    hygiene.queue.ack(hygiene.queue.claim("w", kinds=["extract"]).id)
+
+    later = datetime.now(tz=UTC) + sched_mod.EXTRACT_SAFETY_NET + timedelta(seconds=1)
+    assert sched.extraction_due(later) is True
+
+
+def test_prune_keeps_recent_and_failed_and_unfinished_jobs(hygiene):
+    q = hygiene.queue
+    now = datetime.now(tz=UTC)
+    ids = {name: q.enqueue("scan", {"n": name}) for name in
+           ("old_done", "new_done", "old_failed", "very_old_failed", "queued", "running")}
+    for name in ("old_done", "new_done", "old_failed", "very_old_failed", "running"):
+        with hygiene.sf() as s:
+            job = s.get(Job, ids[name])
+            job.status = {"old_done": "done", "new_done": "done", "old_failed": "failed",
+                          "very_old_failed": "failed", "running": "running"}[name]
+            job.finished_at = {"old_done": now - timedelta(days=3), "new_done": now - timedelta(hours=1),
+                               "old_failed": now - timedelta(days=3),
+                               "very_old_failed": now - timedelta(days=31), "running": None}[name]
+            s.commit()
+
+    removed = JobQueue(hygiene.reopen()).prune()
+
+    with hygiene.sf() as s:
+        left = {j.payload["n"] for j in s.query(Job)}
+    assert removed == 2
+    assert left == {"new_done", "old_failed", "queued", "running"}
+
+
+def test_the_scheduler_prunes_at_most_hourly(hygiene, monkeypatch):
+    calls = []
+    sched = Scheduler(hygiene.sf)
+    monkeypatch.setattr(sched.queue, "prune", lambda: calls.append(1) or 0)
+    for _ in range(5):
+        sched.tick()
+    assert len(calls) == 1
+
+
+def test_a_scan_that_changed_nothing_queues_no_extraction(hygiene, tmp_path, monkeypatch):
+    from kb.jobs import handlers
+    from kb.secrets import MemorySecretStore
+
+    root = tmp_path / "files"
+    root.mkdir()
+    (root / "a.txt").write_text("hello")
+    with hygiene.sf() as s:
+        Registry(s).register_source("local", "local_folder", "local", Capabilities(),
+                                    config={"root": str(root)})
+        s.commit()
+    monkeypatch.setattr(handlers.secrets, "default_store", lambda: MemorySecretStore({}))
+
+    handlers.scan_source({"source_id": "local"}, hygiene.sf)
+    assert extract_jobs(hygiene.sf) == 0, "new file, but no profiles registered"
+
+    _register_profile(hygiene.sf)
+    handlers.scan_source({"source_id": "local"}, hygiene.sf)
+    assert extract_jobs(hygiene.sf) == 0, "profiles exist, but nothing changed"
+
+    (root / "b.txt").write_text("new")
+    handlers.scan_source({"source_id": "local"}, hygiene.sf)
+    assert extract_jobs(hygiene.sf) == 1, "a change with profiles registered queues a pass"

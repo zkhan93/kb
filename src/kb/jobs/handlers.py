@@ -7,11 +7,12 @@ propagate so the queue can decide retry-or-park.
 
 from __future__ import annotations
 
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from kb import connectors, secrets
-from kb.events import addressing_key
-from kb.registry.models import ContentObject, Document, Source
+from kb.events import EventType, addressing_key
+from kb.registry.models import ContentObject, Document, Profile, Source
 from kb.registry.store import Registry
 from kb.sync import SyncService
 
@@ -38,16 +39,24 @@ def scan_source(payload: dict, session_factory: sessionmaker[Session]) -> None:
     # needs it as much as the API does. Without it, a `store:` reference fails.
     connector = connectors.build(kind, config, secrets.default_store())
     try:
-        SyncService(session_factory).sync(connector, source_id)
+        report = SyncService(session_factory).sync(connector, source_id)
     finally:
         closer = getattr(connector, "close", None)
         if callable(closer):
             closer()
 
-    # New or changed files may be owed an extraction; don't wait for the tick.
-    from kb.jobs.queue import JobQueue
+    # A file that is new, changed, moved into a profile's scope or restored may
+    # be owed an extraction: queue a pass now rather than waiting for the
+    # scheduler. A scan that saw nothing change queues nothing, and neither does
+    # any scan while no profile is registered.
+    changed = any(e.type is not EventType.UNCHANGED for e in report.events)
+    if changed:
+        with session_factory() as s:
+            has_profiles = s.scalar(select(exists().where(Profile.profile_id.is_not(None))))
+        if has_profiles:
+            from kb.jobs.queue import JobQueue
 
-    JobQueue(session_factory).enqueue("extract", {}, dedup_key="extract")
+            JobQueue(session_factory).enqueue("extract", {}, dedup_key="extract")
 
 
 class _StorageReader:

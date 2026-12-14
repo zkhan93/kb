@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -165,6 +165,45 @@ class JobQueue:
                 job.last_error = "reclaimed after worker went silent"
             s.commit()
             return len(rows)
+
+    def prune(
+        self,
+        *,
+        keep_done: timedelta = timedelta(days=2),
+        keep_failed: timedelta = timedelta(days=30),
+    ) -> int:
+        """Delete finished jobs past their retention. Returns how many went.
+
+        A finished job is history about the queue, not about the corpus — the
+        corpus's own history lives in the registry. Without this the table
+        grows for ever: a scan every five minutes per source is 288 rows a
+        source a day. Failed jobs are kept far longer, because a failure is the
+        evidence someone will come looking for. Queued and running jobs are
+        never touched.
+        """
+        now = _now()
+        with self.session_factory() as s:
+            done = s.execute(
+                delete(Job).where(
+                    Job.status == JobStatus.DONE.value, Job.finished_at < now - keep_done
+                )
+            ).rowcount
+            failed = s.execute(
+                delete(Job).where(
+                    Job.status == JobStatus.FAILED.value, Job.finished_at < now - keep_failed
+                )
+            ).rowcount
+            s.commit()
+        return (done or 0) + (failed or 0)
+
+    def last_finished(self, kind: str) -> datetime | None:
+        """When a job of this kind last finished, if one is still on record."""
+        with self.session_factory() as s:
+            return s.scalar(
+                select(func.max(Job.finished_at)).where(
+                    Job.kind == kind, Job.status == JobStatus.DONE.value
+                )
+            )
 
     # -- observability ----------------------------------------------------
 
