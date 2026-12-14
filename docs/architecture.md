@@ -1,11 +1,11 @@
 # Architecture
 
-> **Status (Nov 2026):** describes the code as it is — identity engine,
-> registry, connectors, processing DAG, layering rule — and that code is the
-> foundation we keep. Planned parts written for the earlier enterprise framing
-> are **superseded** by [VISION.md](../VISION.md) and
-> [core-design.md](core-design.md): Dropbox/SharePoint first, webhook ingress,
-> Celery/MinIO, local-AI-only, and the retrieval/MCP layers (§4.7, §7, §11).
+> **Status (Dec 2026):** describes the system as built — core, app API, extraction
+> profiles, background jobs, Docling text extraction, operator settings — and
+> marks what is planned. The *what and why* are in [VISION.md](../VISION.md); the
+> app contract (`/v1`) is specified in [core-design.md](core-design.md) §5; how the
+> processes run is in [runtime.md](runtime.md). Dropbox and SharePoint were
+> researched but not built (§11).
 
 Companion to [VISION.md](../VISION.md). The vision says *what* and *why*; this
 says *how the pieces fit* and, for each piece, what it is deliberately not
@@ -58,12 +58,55 @@ convention.
 
 ---
 
-## 2. Layer map
+## 2. The system
+
+### 2.1 What kb sits between
+
+kb reads your files where they live, gives each one an identity that survives
+renames, moves and deletes, and works out what is inside. Apps and chat clients
+ask kb instead of touching storage. Nothing in this system writes to a source.
+
+```
+   You (browser)         MedVault & other apps            chat clients
+        │                  │  scoped kbapp_ token             ┆  (planned)
+        ▼                  ▼                                  ▼
+ ┌───────────────────── kb · one container, `kb up` ──────────────────────┐
+ │ web process   Web UI ─► /api (operator)    /v1 (apps)    /mcp (planned) │
+ │ scheduler     queues a scan for each source whose interval is due       │
+ │ workers       scan job:    connectors → identity engine → registry,     │
+ │                            then processors (text extraction · summary)  │
+ │               extract job: app profiles → AI → results → change feed    │
+ │ storage       /data     SQLite registry: documents, history, versions,  │
+ │                         artifacts, results, jobs, settings, apps        │
+ │                         + the encrypted credential store                │
+ │               /secrets  the key for those credentials, in its own volume│
+ └───────┬──────────────────────────────┬───────────────────────┬─────────┘
+         │ read-only                    │ HTTP                  │ HTTP
+         ▼                              ▼                       ▼
+   Nextcloud / OpenCloud          docling-serve           AI endpoint
+   over WebDAV; local or          bytes in, text          Anthropic / Ollama today;
+   NFS folders                    by page out             any OpenAI-compatible next
+```
+
+Who owns what:
+
+| Your storage | kb | Apps (MedVault, …) |
+|---|---|---|
+| the files and folders | storage credentials, encrypted | what a folder means (`Ammi/` = Ammi) |
+| how they are organised | which folders are watched | grouping files into records |
+| never written by anyone else | identity, history, versions | corrections and verified values |
+| | text, pages, AI extraction (paid once per content) | their own UI, login, MCP, and LLMs if they want |
+| | tokens limited to sources and folders | |
+
+Built and running: everything above except `/mcp` and search. Text extraction
+through docling-serve is configured in kb's Settings and off until enabled.
+
+### 2.2 The core's layers
 
 ```
    ┌───────────────────────────────────────────────────────────────┐
-   │  EXTERNAL              Dropbox · SharePoint · Confluence      │
-   │                        WebDAV · SFTP · S3 · local folder      │
+   │  EXTERNAL     Nextcloud · OpenCloud (WebDAV) · local folder    │
+   │               Dropbox, SharePoint: researched, not built (§11) │
    └───────────────────────────────┬───────────────────────────────┘
                                    │  provider-native protocols
    ┌───────────────────────────────▼───────────────────────────────┐
@@ -87,22 +130,25 @@ convention.
    └───────────────────────────────┬───────────────────────────────┘
                                    │  content hashes
    ┌───────────────────────────────▼───────────────────────────────┐
-   │  LAYER 3   PROCESSING                        [processing.py]  │
+   │  LAYER 3   PROCESSING                         [processing/]   │
    │            Processor DAG, cached by content hash.              │
-   │            Extraction · OCR · summary · PageIndex · embeddings │
+   │            Text extraction (docling-serve or local) · summary  │
+   │  ·  ·  ·   EXTRACTION PROFILES               [extraction/]    │
+   │            App-registered AI runs, deduplicated by content.    │
    └───────────────────────────────┬───────────────────────────────┘
                                    │
    ┌───────────────────────────────▼───────────────────────────────┐
    │  LAYER 4   RETRIEVAL                          [retrieval/]    │
-   │            Two-level search. Planned — M3.                     │
+   │            Search and embeddings. Planned.                     │
    └───────────────────────────────┬───────────────────────────────┘
                                    │
    ┌───────────────────────────────▼───────────────────────────────┐
-   │  SURFACES  REST/OpenAPI · MCP · CLI                           │
+   │  SURFACES  Web UI · /api · /v1 · CLI · /mcp (planned)         │
    │            Thin adapters over one service layer.               │
    └───────────────────────────────────────────────────────────────┘
 
    ORCHESTRATION  [sync.py] — the only place the layers meet.
+   BACKGROUND     [jobs/] scheduler + workers drive sync and extraction.
 ```
 
 ---
@@ -122,9 +168,11 @@ only from those listed:
 | `connectors/` | `events`, `credentials` | **the registry** |
 | `registry/` | `events` | identity, processing, connectors |
 | `identity` | `events`, `registry` | **connectors**, processing |
-| `processing` | `events`, `registry` | connectors, identity |
+| `processing/` | `events`, `registry` | connectors, identity — it is handed a content loader, and reads its own settings (which extractor, which server) from the registry |
 | `retrieval/` | `events`, `registry` | connectors, identity |
 | `sync` | `events`, `registry`, `identity`, `processing`, `connectors.base` | any *concrete* connector |
+| `jobs/` | `events`, `registry`, `sync`, `connectors`, `processing`, `secrets`, `extraction` | HTTP — it drives the core, it is not part of it |
+| `supervisor` | *nothing* | everything — it launches entrypoints as processes and imports no platform code |
 | `api`, `mcp` | `events`, `registry`, `sync`, `processing`, `retrieval`, `credentials`, `secrets`, `access`, `extraction`, `connectors.factory` | identity, concrete connectors |
 | `cli` | as `api`, plus `connectors`, `jobs`, `supervisor` | identity |
 | `env` | *nothing* | everything — it is read once, at an entrypoint |
@@ -168,9 +216,12 @@ get_permissions(object_id) -> dict | None
 resolve_path(object_id)  -> str | None
 ```
 
-`object_id` is the connector's **addressing key** — the provider's stable id
-where one exists, otherwise the path. `SourceObservation.address` computes it,
-so callers never branch on capability.
+`object_id` is the connector's **addressing key**: the provider's stable id
+where the provider accepts it as a locator, otherwise the path.
+`events.addressing_key(capabilities, source_object_id, path)` decides, so
+callers never branch on provider. Identity and addressing are separate
+capabilities on purpose: WebDAV issues a durable `oc:fileid` and then refuses it
+as a locator.
 
 **Reasoning.** This is the platform's only contract with the outside world.
 Everything else in the system is provider-agnostic *because* this boundary is
@@ -317,6 +368,10 @@ DocumentEventLog — the canonical stream
 | `source_folders` | folders are **not** documents (no content, no version, no artifacts) but their identity must be tracked, or a folder rename orphans every descendant |
 | `connector_state` | §4.2 |
 | `hash_ledger` | a **cache**, not a fact: the content hash of each file at its current etag, so an interrupted scan does not re-download what it already read (§4.6). Dropping the whole table costs bandwidth and nothing else |
+| `settings` | operator settings edited from the UI, one JSON row per group (`extraction.docling`). Never a secret |
+| `apps`, `app_grants` | app identities, hashed tokens, and the `(source, path prefix)` grants that limit what each app sees (§4.9) |
+| `profiles`, `profile_versions`, `extraction_runs`, `result_notices`, `backfill_requests` | app extraction profiles and their AI runs, keyed by content (§4.10) |
+| `jobs` | the background queue (§4.11) |
 
 **The load-bearing indirection.** `DerivedArtifact` has a foreign key to
 `content_objects`, not to `documents`. Everything expensive therefore survives
@@ -332,7 +387,7 @@ version, and no intelligence. Conflating them would leak a
 
 > The core knows: *a new content version exists; which processors want it?*
 
-**Interface** (`processing.py`):
+**Interface** (`processing/__init__.py`):
 
 ```python
 class Processor(Protocol):
@@ -341,11 +396,21 @@ class Processor(Protocol):
     config: dict | None
     def run(self, ctx: ProcessingContext) -> dict: ...
 
-ProcessingService(registry, processors).process(content_hash, load_content, mime_type)
+ProcessingService(registry, processors=None)       # None: chosen from settings
+    .process(content_hash, load_content, mime_type=None, filename=None)
     -> ProcessingResult(computed=[…], reused=[…], skipped=[…])
+    .expected() -> [(processor, version, config_hash), …]
 ```
 
-**Cache key:** `content_hash + processor + processor_version + config_hash`.
+`filename` is for format detection only (office files are all ZIP inside; only
+the extension says which). It is not part of any cache key.
+
+**Cache key:** `content_hash + processor + processor_version + config_hash`, where
+a processor that consumes another's output folds that producer's identity into
+its own config hash. Without that, swapping the text extractor would keep
+serving a summary computed from the old extractor's text: the key would match
+while the input had changed underneath it. Leaf processors keep exactly
+`config_hash(config)`.
 
 **Reasoning.** The platform must not know what a vector or a PageIndex tree is.
 Declared dependencies rather than a hardcoded pipeline buy three properties:
@@ -357,10 +422,38 @@ Declared dependencies rather than a hardcoded pipeline buy three properties:
 `ProcessingResult` distinguishing `computed` from `reused` is not diagnostics —
 it is how the caching claim is *asserted in tests*.
 
-**Current processors are stubs** (naive text extract, first-line summary).
-Docling, Tika, OCR, Whisper, and the local LLM slot in behind this same
-interface without the framework changing. M1's job was proving the semantics,
-not the quality of the intelligence.
+**The processors today.** Two, both producing artifacts every later layer reads:
+
+| Processor | Produces | What it does |
+|---|---|---|
+| `docling` (when enabled in Settings) or `extract_text` (otherwise) | `extracted_text` | page-structured text; see below |
+| `summary` | `summary` | still a stub: the first line and a word count. Real summaries come through the AI provider |
+
+Both text extractors produce the same artifact type with the same shape
+(`text`, `pages`, `page_count`, `supported`), so nothing downstream cares which
+ran. Only the cache keys differ, which is what makes switching re-extract.
+
+**Text extraction is an external service.** kb runs no layout models, OCR
+engines or GPU code. `DoclingProcessor` (`processing/docling.py`) sends a file's
+bytes to a docling-serve the operator runs, over its async API (submit, poll,
+fetch: the synchronous endpoint gives up long before a big PDF finishes), and
+keeps the markdown it returns, split by page. Three rules:
+
+- **The server's address is not part of the cache key; its version and options
+  are.** Moving docling re-extracts nothing; upgrading it, or forcing OCR,
+  re-extracts everything. The version is asked of the server at most every ten
+  minutes, and is also recorded when settings are saved or tested.
+- **Transient failures raise and cache nothing.** An unreachable server, a
+  timeout or a GPU out of memory leaves the document without text, and the next
+  pass retries it (§4.6).
+- **Some files never reach the server.** Plain text is decoded locally; formats
+  docling cannot read are answered locally with `supported: false`, which is
+  cached because it is a property of the bytes.
+
+**Settings, not environment.** Which extractor runs, the server URL and the
+options live in the `settings` table (`extraction.docling`), edited from the
+UI's Settings panel or `/api/settings/extraction`. The environment holds only
+what must exist before the database can be opened.
 
 ### 4.6 Sync orchestrator
 
@@ -398,6 +491,13 @@ in this pass. A work queue would need its own durability story; asking what is
 missing needs none, and additionally repairs artifacts lost to a bug, a manual
 delete, or a processor added after the fact.
 
+**A failing processor does not stop the pass; a failing source does.** If a
+processor raises for one document (the extraction server is down, say), the
+error is recorded in `SyncReport.processing_failed`, nothing is cached, and the
+pass moves on; the gap logic above retries that document next time. If reading
+the *source* fails, the pass stops as before and the next one resumes. Within
+one document, the bytes are fetched once however many processors ask for them.
+
 **Still replayed at least once.** The cursor commits with the identity
 transaction, so a crash mid-pass replays that batch rather than skipping it.
 Providers duplicate entries in delta feeds anyway, so the pipeline must be
@@ -409,12 +509,13 @@ one. Artifacts are keyed by content hash and need no document, so the fix is to
 process while the bytes are in hand; the count is pinned in
 `tests/test_webdav.py` so it moves visibly when that lands.
 
-### 4.7 Retrieval — Layer 4 (planned, M3)
+### 4.7 Retrieval — Layer 4 (planned)
 
-Two levels, per the vision: document-level (title, summary, entities, category
-+ summary embedding) narrows to ~10 candidates; within-document (PageIndex tree
-or section chunks) locates the passage. Deliberately *not* one large chunk
-collection.
+Not built. The intended shape is two levels: document-level search (title,
+summary, entities, an embedding of the summary) narrows to a handful of
+candidates; within-document search (Docling's pages, or section chunks) locates
+the passage. Deliberately *not* one large chunk collection. Every query is
+filtered to the asking token's grants.
 
 Depends on `events` and `registry` only — it is a reader of the spine, and the
 spine has no idea it exists.
@@ -430,6 +531,10 @@ Its write surface is deliberately narrow, and worth stating precisely:
 
 - **Writable:** source configuration. Create, edit, delete a source; store its
   credential; probe it; trigger a scan.
+- **Writable:** operator settings (`/api/settings/...`): which extraction
+  server to use, and how.
+- **Writable by apps:** their own extraction profiles and backfill requests
+  (`/v1/profiles/...`).
 - **Not writable, by construction:** documents, locations, versions, content
   objects, derived artifacts, the event log. No endpoint can create, edit or
   fabricate a fact about the corpus. The registry is written only by the
@@ -441,8 +546,12 @@ Its write surface is deliberately narrow, and worth stating precisely:
 
 So "scan now" is a write, and the only thing it can cause is observation.
 [`tests/test_api.py`](../tests/test_api.py) enumerates the app's routes and
-fails on any non-GET outside `/api/sources`, so widening this is a deliberate
-act rather than a drift.
+fails on any non-GET outside `/api/sources`, `/api/settings` and the two profile
+routes, so widening this is a deliberate act rather than a drift.
+
+**Two tokens, two audiences.** `/api` and the web UI use the operator's token
+(`KB_API_TOKEN`, from the environment). `/v1` uses app tokens (`kbapp_…`),
+which are scoped (§4.9). An app token cannot reach `/api`.
 
 Three further properties worth stating:
 
@@ -478,14 +587,79 @@ Python process), which keeps the coupling honest: if the UI ever needed
 something the API does not expose, that shows up immediately as a missing
 endpoint rather than as a quietly privileged template.
 
-REST/OpenAPI is the contract; MCP is a thin adapter over the **same service
-layer**, not a parallel implementation. FastAPI emits the OpenAPI spec that
-Open WebUI's tool-server integration consumes, and MCP is a small adapter on
-top. Two protocols, one implementation.
+**MCP (planned)** will be a thin adapter over the same service layer as `/v1`,
+with the same app tokens and grants: list documents, document history, read
+text by page, search, get a result, get the original. It exposes content, never
+domain meaning; each app serves its own domain data through its own MCP and
+links back to kb `document_id`s.
 
 The CLI already demonstrates the property: it is a thin adapter over
 `SyncService` and `Registry`, and nothing in `identity.py` or `registry/` knows
 that HTTP or a terminal exists.
+
+### 4.9 Apps and access — `/v1`
+
+> Apps never touch storage. They hold a kb token, and the token says what they may see.
+
+`kb app add <name> --grant <source_id>:<path>` issues an app a `kbapp_…` token,
+stored hashed, carrying **grants**: `(source_id, path_prefix)` pairs. Every `/v1`
+answer is filtered to documents inside a grant: listings, the change feed,
+folders, originals and results. `access.py` holds this policy apart from both
+the API (so the CLI can issue tokens without the web stack) and the registry
+(it is policy, not persistence).
+
+What an app gets ([core-design.md](core-design.md) §5 is the contract):
+
+| Endpoint | For |
+|---|---|
+| `GET /v1/sources`, `/v1/folders` | what it can see, one folder level at a time for pickers |
+| `GET /v1/documents`, `/v1/documents/{id}` | documents with their current path and history |
+| `GET /v1/changes?cursor=…` | everything that happened since its cursor: files and results |
+| `GET /v1/documents/{id}/content` | the original, streamed through kb from storage |
+| `PUT /v1/profiles/{name}`, `POST …/backfill` | register an extraction profile; ask for stale results to be re-run |
+| `GET /v1/documents/{id}/results/{name}` | a profile's result for a document |
+
+Planned on the same tokens: text and page reads, search, and MCP.
+
+### 4.10 Extraction profiles
+
+> If an AI has to open the file, it is kb's job, done once per content.
+
+An app registers a profile: a JSON Schema, a prompt, a model and a scope inside
+its grants. kb versions the *definition* (schema, prompt, model, inputs) by
+hash; scope is not part of the version, so moving folders never makes results
+stale. Runs are keyed by `(profile version, content hash)`, so identical bytes
+in two folders, or two profiles with the same definition, are read once.
+
+A changed definition applies to new files only. Existing documents read as
+*stale* and keep their last result until the app asks for a backfill. Failed
+runs are not retried automatically, because a paid model must not loop. Apps
+hear about results in the same change feed as files.
+
+**Providers today:** `anthropic` (reads the PDF or image directly, output
+constrained to the schema), `ollama` (a local vision model; PDFs rendered to
+images with poppler) and `mock`. **Next:** one OpenAI-compatible provider
+replaces the first two, reading Docling's text rather than the raw file, with AI
+endpoints (base URL, encrypted key, models) configured in kb rather than in each
+profile. Apps remain free to call any LLM themselves over what kb gives them.
+
+### 4.11 Background jobs
+
+> Unattended work runs in worker processes, fed by a queue in the same SQLite file.
+
+`jobs/` is a durable queue in the registry database: a single atomic
+`UPDATE … WHERE id = (SELECT … LIMIT 1) RETURNING` claims a job, which is safe
+under SQLite's one-writer rule. It retries with backoff, parks exhausted jobs as
+failed, deduplicates by key so a slow scan never stacks up behind copies of
+itself, and returns a dead worker's job after a visibility timeout.
+
+| Job | Queued by | Does |
+|---|---|---|
+| `scan` | the scheduler, when a source's interval is due | one sync pass (§4.6), then queues `extract` |
+| `extract` | a finished scan, or the scheduler | runs every profile run that is owed (§4.10) |
+
+`POST /api/sources/{id}/sync` still runs a pass inline for a person watching;
+the queue is for unattended cadence. [runtime.md](runtime.md) has the details.
 
 ---
 
@@ -564,50 +738,51 @@ this stream rather than polling tables (P6).
                                                     DuplicateLinked
       phase 6  tombstone the remainder           ─► Deleted
  4. persist events to document_events
- 5. save cursor
- 6. for events in REPROCESSING_EVENTS:
-      ProcessingService.process(content_hash, …)  ─► computed / reused
- 7. commit  (batch + events + cursor + artifacts, one transaction)
+ 5. save cursor, commit identity  (stage 2: all or nothing)
+ 6. for documents in REPROCESSING_EVENTS ∪ documents missing an artifact:
+      ProcessingService.process(content_hash, …, filename)
+                                                  ─► computed / reused
+      commit per document; a processor failure is recorded, not cached
+ 7. (worker only) queue an `extract` job for any profile runs now owed
 ```
 
-Step 6's guard is the whole point: a rename passes through steps 1–5 and 7 and
-never touches step 6.
+Step 6's guard is the whole point: a rename passes through steps 1–5 and never
+causes processing. The gap half of step 6 is what repairs an interrupted pass.
 
 ---
 
 ## 7. Runtime topology
 
-One codebase, one image, several entrypoints. **Not microservices** — the
-identity engine and the registry are transactionally coupled by design, so
-that would be exactly the wrong seam.
+One codebase, one image, one command: `kb up`. **Not microservices**: the
+identity engine and the registry are transactionally coupled by design, so that
+would be exactly the wrong seam. Details in [runtime.md](runtime.md).
 
-| Process | Shape | Scales with |
-|---|---|---|
-| `kb-api` | FastAPI, stateless | query volume |
-| `kb-webhook` | HTTP ingress: validate, enqueue, return | notification volume |
-| `kb-sync` | long-lived loop per source; owns the cursor | number of sources |
-| `kb-worker` | queue consumer; runs the processor DAG | corpus size / CPU-GPU |
-| `kb-scheduler` | reconciliation scans, summary refresh | fixed |
+| Process | Shape |
+|---|---|
+| web | one uvicorn process serving the Web UI, `/api`, `/v1` (and `/mcp`, planned) |
+| workers (`--workers N`, default 2) | claim jobs from the queue: scans and extraction |
+| scheduler | queues a scan for each source whose `refresh_seconds` has elapsed |
+| `kb up` itself | starts the others, forwards signals, and exits if any child dies so the container restarts cleanly |
 
-**The API never syncs inline.** It enqueues and returns `202`. Sync is a
-stateful loop that may run for minutes; processing may want a GPU. Neither
-belongs behind a request handler.
+**State is two volumes.** `/data` holds the SQLite registry (WAL mode, shared by
+every process) and the encrypted credential store; `/secrets` holds the key, kept
+apart so a copy of `/data` yields no storage passwords. kb refuses a key inside
+its data directory.
 
-**An HTTP ingress is mandatory even with no public API,** because Dropbox and
-Graph push change notifications to a public HTTPS endpoint. Both enforce hard
-response deadlines — Graph marks an endpoint "drop" and discards notifications
-if >15% of responses exceed 10s — so the webhook handler must validate,
-enqueue, and return. It must never call a provider.
+**Services kb calls, run separately:** docling-serve for text, an AI endpoint
+for profiles. Neither is required to start kb; without them, files are tracked
+and only plain text is extracted.
 
-**Per-source serialisation is required, not optional.** Dropbox explicitly
-rate-limits concurrent `list_folder`/`continue` calls with the same parameters
-for the same user; the fix is a lock, not a retry. Graph throttling must pause
-*every* worker for that tenant, not just the caller that got the 429.
+**The ceiling, stated plainly:** SQLite is one writer on one machine. Workers
+scale as processes on the box, not across boxes. Moving to Postgres is a
+database-URL change, not a rewrite, because everything above speaks SQLAlchemy.
 
-**Reference deployment:** Postgres (registry, FTS, pgvector), Redis (queue),
-MinIO (derived artifact cache), Ollama (LLM + embeddings), Docling
-(extraction), a single TLS-terminating ingress. Development runs on SQLite with
-no infrastructure at all, which is why the core is testable in 0.4 seconds.
+**When a push-based provider is added** (Dropbox, Graph), two rules from the
+research apply. Its webhook handler must validate, enqueue and return, never
+calling the provider: Graph discards notifications if more than 15% of responses
+take over 10 seconds. And scans must be serialised per source: Dropbox
+rate-limits concurrent `list_folder` calls for the same user, and Graph
+throttling must pause every worker for that tenant.
 
 ---
 
@@ -620,6 +795,9 @@ no infrastructure at all, which is why the core is testable in 0.4 seconds.
 | a retrieval strategy | `retrieval/` | the registry schema |
 | a surface (REST, MCP, UI) | an adapter over `sync` + `registry` | identity, connectors |
 | a credential backend | `credentials.py` (`CredentialRef.resolve`) | anything that stores one |
+| a text extractor (GOT-OCR, Tika, …) | one `Processor` producing `extracted_text`, chosen in `configured_processors` | the pipeline after it |
+| a setting | a key in the `settings` table, an endpoint under `/api/settings`, a panel in `web/` | the environment |
+| an app | `kb app add` with grants, then `/v1` | kb's code — apps are clients, not plugins |
 
 If a change requires touching more than its column, either the change is
 genuinely architectural or a boundary is wrong. Both are worth stopping for.
@@ -630,12 +808,13 @@ genuinely architectural or a boundary is wrong. Both are worth stopping for.
 
 | Not here | Because |
 |---|---|
-| a vector database | Postgres + pgvector until measurement says otherwise |
-| a graph database | relationships live in Postgres; Neo4j is not needed for v1 |
-| write access to sources | read-only; a reviewed write-back is a much later option |
-| LLM calls in the core | processors call models; the platform knows nothing about them |
+| Postgres, Redis, MinIO, a broker | SQLite with WAL holds the registry and the queue; one container needs nothing else |
+| ML models inside kb | text extraction is docling-serve over HTTP; AI is an endpoint. kb stays a small Python service |
+| a vector database | search is planned; when it comes, inside the existing store first |
+| a copy of your files | kb stores what it derives, never the originals; originals stream through from storage |
+| write access to sources | read-only everywhere; nothing kb or an app does can change a file |
+| app domain logic | what a folder means, records, corrections: all the app's |
 | provider branching outside connectors | absorbed by the capability model (P2) |
-| chunking as a core concept | a processor concern; PageIndex may replace it entirely |
 | `tenant_id` | single-tenant today — see the open question below |
 
 ---
@@ -652,8 +831,14 @@ genuinely architectural or a boundary is wrong. Both are worth stopping for.
 | `ConnectorState` separate from registry | provider bookkeeping in registry tables | keeps scratch state from masquerading as identity |
 | Modular monolith | microservices | identity + registry are transactionally coupled |
 | REST as contract, MCP as adapter | parallel MCP implementation | one implementation, two protocols |
-| SQLite dev / Postgres prod | Postgres everywhere | zero-infrastructure tests; nothing in M1 needs pgvector |
-| Stub processors in M1 | wire Docling + Ollama first | M1 proves semantics; quality is M2 behind the same interface |
+| SQLite for everything, including the queue | Postgres + Redis | one container and one volume; a URL change away from Postgres if one box stops being enough |
+| Stub processors first | wire Docling + Ollama first | proved the semantics; quality came after, behind the same interface |
+| Apps hold scoped kb tokens | apps hold storage credentials | only kb holds credentials; every answer is filtered to grants |
+| AI runs keyed by content, versioned by definition | re-run on every change | an AI is paid once per content; a changed prompt or model marks results stale, not lost |
+| Text extraction via external docling-serve | Docling or OCR models inside kb | keeps kb light; the extractor gets the GPU and can be swapped |
+| One OpenAI-compatible AI provider (next) | one class per vendor | switching provider or model is configuration |
+| Operator settings in the database, edited in the UI | environment variables | changing a server is a form submit, not a redeploy |
+| Downstream cache keys name their upstream producer | config-only keys | a summary cannot survive a change to the text beneath it |
 
 **Open question, worth deciding before it gets expensive.** Multi-tenancy is
 schema-affecting. If SaaS is ever plausible, `tenant_id` belongs on `sources`,
@@ -665,16 +850,24 @@ deliberately than discovered.
 
 **Security note, not a hardening task.** The API serves summaries and extracted
 text of confidential documents. Derived artifacts are as sensitive as the
-originals and live in the same trust boundary. An unauthenticated `kb-api` is a
-document-exfiltration endpoint.
+originals and live in the same trust boundary. An unauthenticated kb is a
+document-exfiltration endpoint, which is why `kb up` refuses to bind a routable
+interface without `KB_API_TOKEN`.
 
 ---
 
 ## 11. Provider notes
 
-Full findings: [`archive/research/dropbox.md`](archive/research/dropbox.md),
-[`archive/research/sharepoint.md`](archive/research/sharepoint.md). The constraints that shaped
-the architecture above:
+**Built:** WebDAV (Nextcloud, OpenCloud, generic servers) and local folders.
+Nextcloud gives exact identity through `oc:fileid` but has no change feed and no
+content hash in listings, so every scan re-lists the tree and ETags decide what
+to download.
+
+**Researched, not built:** Dropbox and SharePoint, from the earlier enterprise
+framing. Full findings: [`archive/research/dropbox.md`](archive/research/dropbox.md),
+[`archive/research/sharepoint.md`](archive/research/sharepoint.md). They shaped
+the connector contract and the capability model, and still apply if either is
+added:
 
 **Dropbox** — tier 1. Stable ids across rename and move; real delta cursor;
 locally computable `content_hash`; longpoll and webhooks. Sharp edges:
